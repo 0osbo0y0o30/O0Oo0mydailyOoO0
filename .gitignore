@@ -1,0 +1,15 @@
+# 비밀 정보·개인 데이터는 절대 커밋하지 않는다 (저장소는 공개)
+.env
+.env.*
+*.key
+*.secret
+*.local.js
+*.local.json
+secrets*.json
+local/
+private/
+
+# 개발 부산물
+node_modules/
+.DS_Store
+*.log
