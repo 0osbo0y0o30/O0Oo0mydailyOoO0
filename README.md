@@ -3,7 +3,7 @@
 아이폰 홈 화면용 개인 생활 비서 위젯입니다. [Scriptable](https://scriptable.app/) 앱 위에서 동작합니다.
 현재 시간·요일·날씨·근무 상태·출퇴근 교통을 종합해 "지금 필요한 정보"를 보여주는 것이 목표입니다.
 
-> 현재 단계: **Phase 0 — 설치 확인용 "Hello My Daily" 위젯**
+> 현재 단계: **Phase 1 — 키 없이 동작하는 날씨·근무·생활 위젯** (교통 실시간은 Phase 2)
 
 ## 설치
 
@@ -44,7 +44,8 @@ npm run check                # 위 세 가지 모두 (커밋 전에 실행)
 
 ## 데이터 출처
 
-- 날씨: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0)
+- 날씨·미세먼지: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0)
+- 공휴일: [한국천문연구원 달력자료](https://astro.kasi.re.kr/life/post/calendarData)
 - 교통·장소 (Phase 2): 카카오맵 API, 서울 열린데이터광장, 공공데이터포털
 
-자세한 검증 결과와 공식 문서 링크는 [docs/verification.md](docs/verification.md)에 있습니다.
+자세한 검증 결과와 공식 문서 링크는 [docs/verification.md](docs/verification.md), 화면의 판단 기준(우산·옷차림·생활 지수 등)은 [docs/rules-weather.md](docs/rules-weather.md)에 있습니다.

@@ -5,103 +5,102 @@
 //   code:    { version, hash }            지금 실행 중인 코드
 //   update:  { latest, lastCheckAt, lastCheckError }
 //   loadMethod: 'importModule' | 'function'
-//   usedFallback: boolean                 새 버전이 실패해 이전 버전으로 실행 중인지
+//   usedFallback: boolean
 //   storageDir: string                    FileManager.local() 안의 My Daily 전용 폴더
 //
-// 실행 위치에 따라 분기한다: 위젯 / 위젯 버튼 동작 / 앱 화면
+// 실행 위치별 분기
+//   위젯          → 화면 그리기 (위젯 버튼이면 기록 먼저)
+//   URL·단축어    → ?event=arrive 또는 단축어 입력 "arrive" 로 출퇴근 기록 (Phase 3 자동화에서 사용)
+//   앱            → 홈/날씨/근무/생활/설정 화면 (?tab=weather 등으로 바로 열기)
 
-const { buildHelloWidget, buildErrorWidget } = require('./ui/widget')
-const { updateStatusText } = require('./status')
-const { formatKoreanDate, formatTime } = require('./time')
+const { createStore } = require('./store')
+const { loadWeather } = require('./data')
+const { buildBriefing } = require('./briefing')
+const { buildWidget, buildErrorWidget } = require('./ui/widget')
+const { runApp } = require('./ui/app')
+const St = require('./state')
+const { seoulDateKey, formatTime } = require('./time')
 
-const PHASE0_FILE = 'phase0.json'
-
-function loadPhase0 (fm, dir) {
-  const p = fm.joinPath(dir, PHASE0_FILE)
-  try {
-    if (fm.fileExists(p)) return JSON.parse(fm.readString(p))
-  } catch (e) { /* 손상되면 새로 시작 */ }
-  return { tapCount: 0 }
+function eventFromInput () {
+  const q = args.queryParameters || {}
+  let v = q.event
+  const sp = args.shortcutParameter
+  if (!v && typeof sp === 'string') v = sp
+  if (!v && sp && typeof sp === 'object' && typeof sp.event === 'string') v = sp.event
+  v = v ? String(v).trim() : null
+  return v && St.EVENT_ORDER.includes(v) ? v : null
 }
 
-function savePhase0 (fm, dir, data) {
-  if (!fm.fileExists(dir)) fm.createDirectory(dir, true)
-  fm.writeString(fm.joinPath(dir, PHASE0_FILE), JSON.stringify(data))
-}
-
-async function handleWidgetAction (fm, ctx, action) {
-  if (action && action.id === 'hello-tap') {
-    const data = loadPhase0(fm, ctx.storageDir)
-    data.tapCount = (data.tapCount || 0) + 1
-    data.lastTapAt = Date.now()
-    savePhase0(fm, ctx.storageDir, data)
-  }
-}
-
-function renderWidget (fm, ctx, family) {
-  const data = loadPhase0(fm, ctx.storageDir)
-  return buildHelloWidget({ now: new Date(), ctx, tapCount: data.tapCount || 0, family })
-}
-
-function infoMessage (ctx) {
-  const st = updateStatusText(ctx.update, ctx.code)
-  const lines = [
-    `코드 버전: ${ctx.code.version} (${String(ctx.code.hash).slice(0, 7)})`,
-    `업데이트: ${st.text}`,
-    `로더 버전: ${ctx.loader.version}`,
-    `불러오기 방식: ${ctx.loadMethod}`,
-    `저장소: ${ctx.loader.repo} (${ctx.loader.branch})`
-  ]
-  if (ctx.update && ctx.update.lastCheckAt) {
-    lines.push(`마지막 확인: ${formatKoreanDate(new Date(ctx.update.lastCheckAt))} ${formatTime(new Date(ctx.update.lastCheckAt))}`)
-  }
-  if (ctx.update && ctx.update.lastCheckError) lines.push(`확인 오류: ${ctx.update.lastCheckError}`)
-  if (ctx.usedFallback) lines.push('주의: 새 버전 실행에 실패해 이전 버전으로 실행했습니다.')
-  return lines.join('\n')
-}
-
-async function runApp (fm, ctx) {
-  // 앱 화면. Phase 1부터 홈/날씨/교통/근무/생활 + 설정 메뉴로 확장된다.
-  for (;;) {
-    const menu = new Alert()
-    menu.title = 'My Daily'
-    menu.message = `${formatKoreanDate(new Date())} · Phase 0 설치 확인`
-    menu.addAction('위젯 미리보기 (큰 크기)')
-    menu.addAction('위젯 미리보기 (중간 크기)')
-    menu.addAction('설치 정보 보기')
-    menu.addCancelAction('닫기')
-    const choice = await menu.presentSheet()
-    if (choice === -1) return
-    if (choice === 0) await renderWidget(fm, ctx, 'large').presentLarge()
-    if (choice === 1) await renderWidget(fm, ctx, 'medium').presentMedium()
-    if (choice === 2) {
-      const a = new Alert()
-      a.title = '설치 정보'
-      a.message = infoMessage(ctx)
-      a.addAction('확인')
-      await a.presentAlert()
-    }
-  }
+function recordNow (store, type) {
+  const now = new Date()
+  const key = seoulDateKey(now)
+  store.saveState(St.prune(St.recordEvent(store.loadState(), key, type, now.getTime()), key))
+  return `${St.EVENT_LABELS[type]} ${formatTime(now)} 기록`
 }
 
 async function run (ctx) {
   const fm = FileManager.local()
-  if (config.runsInWidget) {
+  const store = createStore(fm, ctx.storageDir)
+  const inWidget = config.runsInWidget
+
+  async function load (force) {
+    const now = new Date()
+    const settings = store.loadSettings()
+    const state = store.loadState()
+    const r = await loadWeather({ store, settings, inWidget, force, now })
+    const b = buildBriefing({ now, settings, state, weather: r.weather, place: r.place })
+    b.weatherError = r.error
+    return { b, weatherError: r.error }
+  }
+
+  if (inWidget) {
     try {
-      if (args.widgetAction) await handleWidgetAction(fm, ctx, args.widgetAction)
-      Script.setWidget(renderWidget(fm, ctx, config.widgetFamily))
+      const a = args.widgetAction
+      if (a && typeof a.id === 'string' && a.id.startsWith('ev:') && St.EVENT_ORDER.includes(a.id.slice(3))) {
+        recordNow(store, a.id.slice(3))
+      }
+      const { b } = await load(false)
+      Script.setWidget(buildWidget(b, config.widgetFamily, new Date()))
     } catch (e) {
-      Script.setWidget(buildErrorWidget('화면을 그리지 못했어요. 앱에서 열어 주세요.'))
+      Script.setWidget(buildErrorWidget('화면을 그리지 못했어요. 위젯을 눌러 앱에서 열어 주세요.'))
       throw e
     }
     return
   }
+
+  const ev = eventFromInput()
+  if (ev) {
+    const msg = recordNow(store, ev)
+    if (!config.runsInApp) {
+      Script.setShortcutOutput(msg)
+      return
+    }
+  }
+
   if (config.runsInApp) {
-    await runApp(fm, ctx)
+    const env = {
+      ctx,
+      store,
+      load,
+      settings: () => store.loadSettings(),
+      saveSettings: s => store.saveSettings(s),
+      state: () => store.loadState(),
+      saveState: s => store.saveState(St.prune(s, seoulDateKey(new Date()))),
+      async preview (family) {
+        const { b } = await load(false)
+        const w = buildWidget(b, family, new Date())
+        if (family === 'medium') await w.presentMedium()
+        else if (family === 'small') await w.presentSmall()
+        else await w.presentLarge()
+      }
+    }
+    await runApp(env, (args.queryParameters || {}).tab)
     return
   }
-  // 단축어·Siri 등: Phase 3에서 출퇴근 이벤트 기록으로 확장
-  Script.setShortcutOutput('My Daily ' + ctx.code.version)
+
+  // 그 밖(Siri 등): 짧은 요약을 돌려준다
+  const { b } = await load(false)
+  Script.setShortcutOutput(`${b.modeName} · ${b.weather ? b.weather.headline.text : '날씨 조회 불가'}`)
 }
 
 module.exports = { run }
