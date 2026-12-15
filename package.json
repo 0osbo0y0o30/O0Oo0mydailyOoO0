@@ -1,0 +1,11 @@
+{
+  "name": "my-daily",
+  "private": true,
+  "description": "My Daily — Scriptable 아이폰 위젯 (개인 생활 비서)",
+  "scripts": {
+    "build": "node tools/build.js",
+    "test": "node --test test/*.test.js",
+    "check": "node tools/build.js && node tools/check-secrets.js && node --test test/*.test.js"
+  },
+  "engines": { "node": ">=20" }
+}

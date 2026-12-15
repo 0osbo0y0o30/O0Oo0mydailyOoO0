@@ -1,0 +1,107 @@
+# 검증 기록 (Phase 0)
+
+작성일: 2026-12-15 · 원칙: 구현 전에 공식 문서로 확인하고, 확인하지 못한 것은 "미확인"으로 남긴다.
+
+표기
+- **공식 확인**: 공식 문서 원문을 직접 읽고 확인함
+- **기기 확인 필요**: 문서상 가능하지만 실제 아이폰에서 동작을 확인해야 함
+- **미확인**: 공식 문서에서 찾지 못했거나 접속하지 못함
+- **비공식**: 커뮤니티 글 등 공식이 아닌 출처
+
+> 참고: Scriptable 문서는 `docs.scriptable.app` 에서 **`https://scriptable.app/docs/`** 로 옮겨졌다(기존 주소는 301 이동 후 404).
+
+---
+
+## 1. Scriptable
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| Keychain | 공식 확인 | `set/get/contains/remove`. "Values are securely stored in an encrypted database." `get`은 키가 없으면 오류 → 먼저 `contains`. iCloud 동기화 여부는 문서에 없음(**미확인**) | https://scriptable.app/docs/reference/keychain/ |
+| Notification | 공식 확인 | `setTriggerDate`, `setDailyTrigger`, `setWeeklyTrigger`, `schedule()`(수정 후에도 다시 호출), `remove()`, `removePending(ids)`, `allPending()`, `identifier`(같은 값이면 덮어씀), `threadIdentifier`, `userInfo`, `openURL`, `addAction(title,url)`. **`removeAllPending()`은 다른 스크립트 알림까지 지우므로 사용 금지** | https://scriptable.app/docs/reference/notification/ |
+| 알림에서 스크립트 실행 | 공식 확인 | `openURL`에 `scriptable:///run/…` URL을 넣으면 탭 시 실행. 실행 시 `args.notification.userInfo` 로 내용 확인 | 위 링크, https://scriptable.app/docs/reference/args/ |
+| ListWidget | 공식 확인 | `refreshAfterDate`: "It is not guaranteed that the widget will refresh at exactly the specified date. The refresh rate of a widget is partly up to iOS/iPadOS." 위젯 실행에는 메모리 제한이 있음(수치는 미공개) | https://scriptable.app/docs/reference/listwidget/ |
+| **위젯 버튼 (신규)** | 공식 확인 · 기기 확인 필요 | `addButton(title,{id})`, `addToggle`, `addRefreshButton`. "Interactive controls require iOS or iPadOS 17 or later". 버튼을 누르면 위젯 안에서 스크립트가 실행되고 `args.widgetAction.id` 로 구분 → **앱을 열지 않고 출퇴근 기록 가능**. Phase 0 위젯의 "눌러서 테스트" 버튼으로 확인 | https://scriptable.app/docs/reference/listwidget/ , https://scriptable.app/docs/reference/args/ |
+| 영역별 탭 URL | 공식 확인 | WidgetStack/Text/Image 의 `url`: "This is only supported in medium and large widgets." | https://scriptable.app/docs/reference/widgetstack/ |
+| 다크 모드 | 공식 확인 | `Color.dynamic(light, dark)`. `Device.isUsingDarkAppearance()`는 위젯에서 미지원 | https://scriptable.app/docs/reference/color/ , https://scriptable.app/docs/reference/device/ |
+| UITable / Alert | 공식 확인 | `addTextField`, `addSecureTextField`(키 입력용, 가림 표시), `textFieldValue(i)`. **텍스트 입력은 `presentAlert()`에서만** (`presentSheet()`는 입력창 미지원) | https://scriptable.app/docs/reference/alert/ , https://scriptable.app/docs/reference/uitable/ |
+| Location | 공식 확인 · 기기 확인 필요 | `current()`, 정확도 설정, `reverseGeocode`. 위젯에서 동작하는지는 문서에 언급 없음 → 실패 시 설정한 집/회사 좌표로 대체 | https://scriptable.app/docs/reference/location/ |
+| FileManager | 공식 확인 | `local()` / `iCloud()`. `libraryDirectory()`는 파일 앱에 보이지 않는 장기 보관 위치 → **설정·기록·코드 저장 위치로 사용** | https://scriptable.app/docs/reference/filemanager/ |
+| importModule | 공식 확인 · 기기 확인 필요 | 찾는 순서: ①가져오는 파일 기준 상대 경로 ②iCloud Scriptable 폴더 ③앱 그룹 폴더 ④로컬 폴더. "You can specify a file path rather than the name of a file e.g. importModule('/lib/foo')". `libraryDirectory()` 같은 **임의 절대 경로를 받는지는 명시 없음** → 로더는 importModule 실패 시 파일을 직접 읽어 실행하도록 대비했고, 어떤 방식이 쓰였는지 위젯에 표시 | https://scriptable.app/docs/reference/importmodule/ |
+| args | 공식 확인 | `queryParameters`(URL), `shortcutParameter`(단축어 Run Script 입력), `widgetParameter`, `notification`, `widgetAction` | https://scriptable.app/docs/reference/args/ |
+| URL 스킴 | 공식 확인 | `scriptable:///run/스크립트이름` (이름은 URL 인코딩), `scriptable:///open/…`, `scriptable:///add`. `https://open.scriptable.app/run/…` 도 가능. `URLScheme.forRunningScript()` | https://scriptable.app/docs/reference/urlscheme/ |
+| Request | 공식 확인 | `headers`(→ `Authorization: KakaoAK …` 지정 가능), `timeoutInterval`(초), `loadString/loadJSON`, 완료 후 `response.statusCode` | https://scriptable.app/docs/reference/request/ |
+| Script | 공식 확인 | `setWidget`, `complete()`, `setShortcutOutput`. `App.close()` 같은 API는 없음 | https://scriptable.app/docs/reference/script/ |
+| XMLParser | 공식 확인 | XML 응답 파싱용 (서울 버스 API가 XML 전용이라 필요) | https://scriptable.app/docs/reference/xmlparser/ |
+
+## 2. iOS / Apple
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 위젯 갱신 주기 | 공식 확인 | "For a widget the user frequently views, a daily budget typically includes from 40 to 70 refreshes. This rate roughly translates to widget reloads every 15 to 60 minutes" | https://developer.apple.com/documentation/widgetkit/keeping-a-widget-up-to-date |
+| 단축어 → Scriptable 파라미터 | 공식 확인(Scriptable 측) | "Run Script" 액션 입력값이 `args.shortcutParameter` 로 전달(텍스트·목록·사전) | https://scriptable.app/docs/reference/args/ |
+| 위치 도착/출발·Wi‑Fi 자동화의 "즉시 실행" | **미확인** | support.apple.com 이 요청 제한(HTTP 429)으로 열리지 않음. 버전별 Apple 가이드 요약이 서로 다름. 비공식 정보로는 iOS 17 이후 대부분 즉시 실행 가능 → **Phase 3에서 사용자 아이폰으로 확인** | https://support.apple.com/guide/shortcuts/apd602971e63/ios (접속 실패), 비공식: https://matthewcassinelli.com/automations-run-immediately-shortcuts-notifications/ |
+| 단축어 URL 실행 `shortcuts://run-shortcut?name=…` | **미확인** | Apple 문서 접속 실패(429). 널리 쓰이는 방식이며 Phase 2에서 기기로 확인 (네이버 지도 길찾기 단축어 연결용) | — |
+
+## 3. 배포 (GitHub)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| raw 캐시 | 직접 확인 | `raw.githubusercontent.com` 응답 헤더 `cache-control: max-age=300` → 브랜치 주소는 최대 5분 늦게 반영 | `curl -sI` 로 확인 |
+| 최신 커밋 SHA 조회 | 공식 확인 | `GET /repos/{owner}/{repo}/commits/{ref}` + `Accept: application/vnd.github.sha` → SHA 문자열만 반환 | https://docs.github.com/en/rest/commits/commits |
+| 비인증 호출 한도 | 공식 확인 | "The primary rate limit for unauthenticated requests is 60 requests per hour." (IP 기준) → 로더는 **앱 실행 시**와 위젯에서 **6시간에 1번**만 호출 | https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api |
+
+→ 로더 설계: 최신 SHA 확인 → SHA 고정 주소에서 `manifest.json`과 번들 다운로드(내용이 바뀌지 않는 주소라 캐시 문제 없음) → 길이·끝 표시 검증 후 교체. SHA 조회 실패 시 브랜치 주소로 대체.
+
+## 4. 날씨 (Open-Meteo)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 시간별 변수 | 공식 확인 | `temperature_2m`, `apparent_temperature`, `precipitation_probability`, `precipitation`, `weather_code`, `wind_speed_10m`, `uv_index`, `is_day` | https://open-meteo.com/en/docs |
+| 일별 변수 | 공식 확인 | `temperature_2m_max`, `apparent_temperature_max`, `precipitation_sum`, `precipitation_probability_max`, `uv_index_max`, `sunrise`, `wind_speed_10m_max` 등. 일별 변수를 쓰면 `timezone` 필수 | 위 링크 |
+| 시간대 | 공식 확인 | "Any name from the time zone database is supported." → `Asia/Seoul` | 위 링크 |
+| 어제 데이터 | 공식 확인 | `past_days` 0–92. **어제 값은 관측값이 아니라 모델값** → UI에 "모델 기준" 표기 | 위 링크 |
+| 미세먼지 | 확인(검색 요약) | Air Quality API `pm10`, `pm2_5`, `uv_index`. 한국은 CAMS 전지구 영역(약 45km, 3시간 간격) → 해상도가 거침. 에어코리아를 선택 옵션으로 Phase 1/2에서 재검토 | https://open-meteo.com/en/docs/air-quality-api |
+| 이용 조건 | 공식 확인 | "Less than 10'000 API calls per day, 5'000 per hour and 600 per minute." 비상업 용도, 출처 표기 필요 → 앱 정보 화면에 "날씨: Open-Meteo" 표기 | https://open-meteo.com/en/terms |
+
+## 5. 카카오
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 대중교통 경로 | 공식 확인 | `GET https://dapi.kakao.com/v2/routing/publictraffic`, 헤더 `Authorization: KakaoAK {키}`. 필수 `start_x, start_y, end_x, end_y`(경도·위도). 선택 `s_name, e_name, input_coord, output_coord`. **출발시각·정렬 파라미터 없음** | https://developers.kakao.com/docs/latest/ko/kakaomap/rest-api |
+| 응답 | 공식 확인 | `status`(OK/STARTNODES_NULL/ENDNODES_NULL/EQUAL_POINTS/INVALID_REQUEST/NO_RESULTS), `properties.landingURL`(카카오맵 길찾기 화면, 응답 전체에 1개), `routes[].properties.totalTime`(**초**), `transfers`, `fare`, `routes[].steps[]` | 위 링크 |
+| 무료 쿼터 | 공식 확인 | 일 쿼터: 대중교통 경로 **1,000건**, 키워드 장소 검색 100,000건. 초과 시 유료(경로 10원/건). "첫 번째로 활성화한 앱에만 무료 쿼터" | https://developers.kakao.com/docs/latest/ko/getting-started/quota |
+| **응답 저장 금지 범위** | 카카오 답변 확인 (약관 원문 미확인) | 카카오 측 답변(2026-10-15): 소요시간의 '차이 여부'만 저장하는 것은 가능하나 "API에서 제공한 소요시간 자체를 저장하는 것"은 해당 안 됨 | https://devtalk.kakao.com/t/api/152146 |
+
+→ 설계 결정
+- 카카오 응답(소요시간 포함)은 **화면에 표시할 때만 메모리에서 쓰고 파일에 저장하지 않는다.** 위젯 갱신마다 새로 조회하되 쿼터(일 1,000건)를 넘지 않게 호출 간격을 제한한다.
+- 개인 통계는 **사용자가 직접 기록한 출발·도착 시각**(위젯 버튼·단축어·수동 입력)만 저장한다. 이는 카카오 응답이 아니므로 별개다.
+
+## 6. 공공 API
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 서울 실시간 지하철 도착 | 공식 확인 | `http://swopenAPI.seoul.go.kr/api/subway/(인증키)/json/realtimeStationArrival/0/5/역명` (json/xml). "현재시각과 recptnDt의 차이 만큼 열차가 더 진행한 것으로 보정해서 사용해야 합니다." 서울시 구간 외 역은 미제공. 하루 1,000건 제한은 **미확인**(키 신청 화면에서 확인) | https://data.seoul.go.kr/dataList/OA-12764/F/1/datasetView.do |
+| 서울 버스 도착 | 공식 확인 | 공공데이터포털 15000314, **XML 전용**, 개발계정 1,000건/일. `ws.bus.go.kr/api/rest/arrive/…` (http) → `XMLParser`로 파싱 | https://www.data.go.kr/data/15000314/openapi.do |
+| 서울 정류소 정보 | 공식 확인 | 15000303, JSON+XML, `getStationByName`(stSrch) 등 | https://www.data.go.kr/data/15000303/openapi.do |
+| 경기 버스 도착 | 확인(검색 요약) | `apis.data.go.kr/6410000/busarrivalservice/v2`, JSON 지원. 정류소는 "경기도_정류소 조회"(15080666) | https://www.data.go.kr/data/15080346/openapi.do |
+| 특일정보(공휴일) | 확인(검색 요약) | `apis.data.go.kr/B090041/openapi/service/SpcdeInfoService/getRestDeInfo` (solYear, solMonth). 키 없을 때를 위해 기본 목록을 코드에 포함 | https://www.data.go.kr/data/15012690/openapi.do |
+| 지하철 운행 장애 공지 | 공식 확인(데이터셋 존재) | 서울교통공사_지하철알림정보: 지연·사고·무정차·시간표 변경 공지, 1분마다 갱신, JSON+XML. 세부 파라미터는 Phase 2에서 확인 | https://www.data.go.kr/data/15144070/openapi.do |
+| TOPIS 공지 | 미확인 | 서울시 교통 공지 API 후보 (OA-12601) | https://data.seoul.go.kr/dataList/OA-12601/S/1/datasetView.do |
+
+## 7. 사용자 결정 (Phase 0 질문 답변)
+
+- 출퇴근 지역: **서울↔경기** → 서울 버스 API + 경기 버스 API를 함께 사용
+- 교통수단: **버스+지하철** → 서울 지하철 실시간 + 버스 실시간
+- 근무 기본값: 기상 06:00 / 출발 07:30 / 업무 09:00–18:00 / 점심 12:00–13:00 / 편도 90분 / 여유 10분 / 취침 23:00 (설정 화면에서 변경)
+- 배포 브랜치: **main** (작업은 별도 브랜치 → PR → main 병합 후 아이폰 반영)
+- 아이폰 자동화 적극 활용. 사용자는 **네이버 지도 단축어("대중교통으로 회사/집 길찾기")**를 이미 사용 중
+  - 다른 앱의 위젯을 My Daily 위젯 안에 넣는 것은 iOS 구조상 불가
+  - 대신 My Daily 위젯의 한 영역을 탭하면 그 단축어를 실행하도록 연결 가능(`shortcuts://run-shortcut?name=…` — 기기 확인 필요). Phase 2에서 설정 화면에 "길찾기 단축어 이름" 항목 추가 예정
+
+## 8. Phase 0 기기 확인 항목 (사용자 아이폰)
+
+- [ ] 로더 첫 실행 시 코드 다운로드 성공
+- [ ] 위젯에 표시된 "불러오기 방식"이 `importModule`인지 `직접 실행(대체)`인지 → importModule 절대 경로 지원 여부 확정
+- [ ] 위젯 "눌러서 테스트" 버튼이 앱을 열지 않고 횟수를 올리는지 → 위젯 버튼(iOS 17+) 지원 확정
+- [ ] 라이트/다크 모드 모두 글자가 잘 보이는지
+- [ ] 위젯이 15–60분 간격으로 시각이 바뀌는지 (iOS 결정)
