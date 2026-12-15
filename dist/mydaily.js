@@ -1,4 +1,4 @@
-// My Daily 0.1.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.1.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "briefing": function (module, exports, require) {
@@ -468,6 +468,49 @@ async function loadWeather ({ store, settings, inWidget, force, now }) {
 
 module.exports = { loadWeather, currentLocation, placeNameOf, withTimeout }
 
+// ── 지도 앱 링크 → 좌표 (설정·공유 시트에서 사용) ──
+const { parseCoordinates, firstUrl } = require('./placeLink')
+
+/**
+ * 링크나 글자에서 좌표를 찾는다. 단축 링크는 한 번 열어 최종 주소·페이지에서 다시 찾는다.
+ * @returns {Promise<{lat, lon, name, source}|null>}
+ */
+async function resolvePlaceText (text) {
+  const direct = parseCoordinates(text)
+  if (direct) return direct
+  const url = firstUrl(text)
+  if (!url) return null
+  try {
+    const req = new Request(url)
+    req.timeoutInterval = 10
+    const body = await req.loadString()
+    const finalUrl = (req.response && req.response.url) || ''
+    const found = parseCoordinates(finalUrl) || parseCoordinates(String(body || '').slice(0, 300000))
+    if (!found) return null
+    if (!found.name) {
+      const m = /<meta[^>]+property="og:title"[^>]+content="([^"]{1,60})"/.exec(String(body || ''))
+      if (m) found.name = m[1].slice(0, 30)
+    }
+    return found
+  } catch (e) {
+    return null
+  }
+}
+
+/** 좌표 → '○○구 ○○동' 같은 확인용 주소 */
+async function describePoint (lat, lon) {
+  try {
+    const g = (await withTimeout(Location.reverseGeocode(lat, lon, 'ko_KR'), 6, '주소 시간 초과'))[0]
+    if (!g) return null
+    return [g.administrativeArea, g.locality, g.subLocality, g.thoroughfare].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' ')
+  } catch (e) {
+    return null
+  }
+}
+
+module.exports.resolvePlaceText = resolvePlaceText
+module.exports.describePoint = describePoint
+
   },
   "holidays": function (module, exports, require) {
 // 공휴일·대체공휴일 기본 목록 (순수 모듈)
@@ -571,6 +614,8 @@ const { loadWeather } = require('./data')
 const { buildBriefing } = require('./briefing')
 const { buildWidget, buildErrorWidget } = require('./ui/widget')
 const { runApp } = require('./ui/app')
+const { savePlaceFromText } = require('./ui/settings')
+const K = require('./ui/kit')
 const St = require('./state')
 const { seoulDateKey, formatTime } = require('./time')
 
@@ -630,6 +675,17 @@ async function run (ctx) {
     }
   }
 
+  // 지도 앱 → 공유 → Scriptable(My Daily) 로 받은 장소 링크 → 집·회사로 저장
+  const shared = [...(args.urls || []), ...(args.plainTexts || [])].join(' ').trim()
+  if (shared && /https?:\/\/|\d+\.\d+\s*,\s*\d+\.\d+/.test(shared) && !config.runsInApp) {
+    const i = await K.choose('My Daily 장소로 저장', ['집으로 저장', '회사로 저장'], shared.slice(0, 120))
+    if (i >= 0) {
+      const ok = await savePlaceFromText({ settings: () => store.loadSettings(), saveSettings: s => store.saveSettings(s) }, i === 0 ? 'home' : 'work', shared)
+      if (ok) await K.notice('저장했어요', '위젯에 곧 반영돼요')
+    }
+    return
+  }
+
   if (config.runsInApp) {
     const env = {
       ctx,
@@ -657,6 +713,104 @@ async function run (ctx) {
 }
 
 module.exports = { run }
+
+  },
+  "placeLink": function (module, exports, require) {
+// 지도 앱 공유 링크·글자에서 좌표 읽기 (순수 모듈)
+//
+// 지원 형식
+// - Apple 지도: maps.apple.com/place?coordinate=위도,경도&name=…  (공식: Unified Map URLs)
+//               옛 형식 ll=위도,경도 / q=이름, frame 의 center=위도,경도
+// - 카카오맵:   map.kakao.com/link/map/이름,위도,경도  (공식: 지도 URL)
+// - 네이버 지도: …?lat=위도&lng=경도  또는  c=경도,위도,…  (c 가 웹 메르카토르 미터 단위면 변환)
+// - 구글 지도:  …/@위도,경도,…
+// - 그냥 글자: "37.5665, 126.9780"
+// 단축 링크(maps.apple/p/…, naver.me/…, kko.to/…)는 앱에서 한 번 열어 최종 주소를 받아 다시 읽는다.
+
+function valid (lat, lon) {
+  return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && !(lat === 0 && lon === 0)
+}
+
+/** 한국 범위로 보아 순서가 뒤집혔으면 바로잡는다 */
+function order (a, b) {
+  if (valid(a, b) && !(a > 120 && a < 135 && b > 30 && b < 45)) return { lat: a, lon: b }
+  return { lat: b, lon: a }
+}
+
+function mercatorToWgs84 (x, y) {
+  const lon = (x / 6378137) * (180 / Math.PI)
+  const lat = (2 * Math.atan(Math.exp(y / 6378137)) - Math.PI / 2) * (180 / Math.PI)
+  return { lat, lon }
+}
+
+function decode (s) {
+  try { return decodeURIComponent(s.replace(/\+/g, ' ')) } catch (e) { return s }
+}
+
+function param (text, name) {
+  const m = new RegExp('[?&]' + name + '=([^&#\\s]+)').exec(text)
+  return m ? decode(m[1]) : null
+}
+
+const NUM = '(-?\\d{1,3}\\.\\d+)'
+
+/**
+ * @param {string} text 공유 링크나 글자
+ * @returns {{lat:number, lon:number, name:string|null, source:string}|null}
+ */
+function parseCoordinates (text) {
+  if (!text) return null
+  const t = String(text)
+  const nameParam = param(t, 'name') || param(t, 'q')
+  const name = nameParam && !/^-?\d/.test(nameParam) ? nameParam.slice(0, 30) : null
+  let m
+
+  // Apple: coordinate= / ll= / center= / sll=
+  for (const key of ['coordinate', 'll', 'center', 'sll']) {
+    const v = param(t, key)
+    if (v && (m = new RegExp('^' + NUM + ',\\s*' + NUM).exec(v))) {
+      const p = order(Number(m[1]), Number(m[2]))
+      if (valid(p.lat, p.lon)) return { ...p, name, source: 'apple' }
+    }
+  }
+  // 카카오맵 지도 URL: /link/map/이름,위도,경도  또는 /link/to/이름,위도,경도
+  if ((m = new RegExp('map\\.kakao\\.com/link/(?:map|to|from)/([^/,?#]+),' + NUM + ',' + NUM).exec(t))) {
+    return { lat: Number(m[2]), lon: Number(m[3]), name: decode(m[1]).slice(0, 30), source: 'kakao' }
+  }
+  if ((m = new RegExp('map\\.kakao\\.com/link/(?:map|to)/' + NUM + ',' + NUM).exec(t))) {
+    return { lat: Number(m[1]), lon: Number(m[2]), name: null, source: 'kakao' }
+  }
+  // 네이버: lat= & lng=
+  const lat = param(t, 'lat'); const lng = param(t, 'lng') || param(t, 'lon')
+  if (lat && lng && valid(Number(lat), Number(lng))) return { lat: Number(lat), lon: Number(lng), name, source: 'naver' }
+  // 네이버: c=x,y,... (경위도 또는 웹 메르카토르)
+  const c = param(t, 'c')
+  if (c && (m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(c))) {
+    const x = Number(m[1]); const y = Number(m[2])
+    const p = Math.abs(x) > 1000 ? mercatorToWgs84(x, y) : order(y, x)
+    if (valid(p.lat, p.lon)) return { lat: p.lat, lon: p.lon, name, source: 'naver' }
+  }
+  // 구글: /@위도,경도
+  if ((m = new RegExp('/@' + NUM + ',' + NUM).exec(t))) return { lat: Number(m[1]), lon: Number(m[2]), name, source: 'google' }
+  // 페이지 안의 "latitude": 37.1, "longitude": 127.1
+  if ((m = new RegExp('"lat(?:itude)?"\\s*:\\s*"?' + NUM + '"?\\s*,\\s*"(?:lng|lon|longitude)"\\s*:\\s*"?' + NUM).exec(t))) {
+    return { lat: Number(m[1]), lon: Number(m[2]), name, source: 'page' }
+  }
+  // 그냥 숫자 두 개
+  if ((m = new RegExp('(?:^|[^\\d.])' + NUM + '\\s*,\\s*' + NUM + '(?:[^\\d.]|$)').exec(t))) {
+    const p = order(Number(m[1]), Number(m[2]))
+    if (valid(p.lat, p.lon)) return { ...p, name: null, source: 'text' }
+  }
+  return null
+}
+
+/** 글자에서 첫 번째 링크 */
+function firstUrl (text) {
+  const m = /https?:\/\/[^\s<>"']+/.exec(String(text || ''))
+  return m ? m[0] : null
+}
+
+module.exports = { parseCoordinates, firstUrl, mercatorToWgs84 }
 
   },
   "schedule": function (module, exports, require) {
@@ -1694,15 +1848,58 @@ async function editSchedule (env, view, key) {
   await view.reload(false)
 }
 
+/**
+ * 지도 앱 링크(또는 좌표 글자)로 집·회사 저장. 설정 화면과 공유 시트에서 함께 쓴다.
+ * @returns {Promise<boolean>} 저장했는지
+ */
+async function savePlaceFromText (env, which, text) {
+  const { resolvePlaceText, describePoint } = require('../data')
+  const label = which === 'home' ? '집' : '회사'
+  const p = await resolvePlaceText(text)
+  if (!p) {
+    await K.notice('좌표를 찾지 못했어요',
+      '이 링크에는 위치 좌표가 없어요.\n\nApple 지도에서 장소 → 공유 → "복사"로 받은 링크가 가장 잘 돼요. ' +
+      '카카오맵·네이버 지도 장소 링크는 좌표가 빠져 있는 경우가 많아요(카카오 키를 넣는 Phase 2부터는 장소 이름 검색으로 지정할 수 있어요).')
+    return false
+  }
+  const lat = Math.round(p.lat * 1e5) / 1e5
+  const lon = Math.round(p.lon * 1e5) / 1e5
+  const where = await describePoint(lat, lon)
+  for (;;) {
+    const i = await K.choose(label + ' 위치 확인', ['이 위치로 저장', '지도에서 확인하기'],
+      (p.name ? p.name + '\n' : '') + (where || '주소 확인 불가') + '\n(좌표는 이 아이폰에만 저장돼요)')
+    if (i < 0) return false
+    if (i === 1) {
+      Safari.open('https://map.kakao.com/link/map/' + encodeURIComponent(p.name || label) + ',' + lat + ',' + lon)
+      continue
+    }
+    break
+  }
+  const name = await K.ask(label + ' 이름', '위젯에 보일 짧은 이름', p.name || label)
+  if (name == null) return false
+  const s = env.settings()
+  env.saveSettings({ ...s, places: { ...s.places, [which]: { name: name.trim().slice(0, 30) || label, lat, lon } } })
+  return true
+}
+
 async function editPlace (env, view, which) {
   const label = which === 'home' ? '집' : '회사'
   const s = env.settings()
   const cur = s.places[which]
-  const opts = ['지금 있는 곳으로 지정']
+  const opts = ['지도 앱 링크 붙여넣기', '지금 있는 곳으로 지정']
   if (cur) opts.push('이름 바꾸기', '지우기')
-  const i = await K.choose(label + ' 위치', opts, '정확한 장소 검색은 Phase 2(카카오 키 등록 후)에 추가돼요. 지금은 그 장소에 있을 때 지정해 주세요.')
+  const i = await K.choose(label + ' 위치', opts,
+    '지도 앱에 저장해 둔 ' + label + ' → 공유 → 복사 한 뒤 "링크 붙여넣기"를 고르세요. 지금 그곳에 있다면 "지금 있는 곳"도 돼요.')
   if (i < 0) return
   if (i === 0) {
+    let clip = ''
+    try { clip = Pasteboard.pasteString() || '' } catch (e) { /* 클립보드 없음 */ }
+    const text = await K.ask(label + ' 링크', '복사한 지도 링크를 붙여넣으세요 (좌표 "37.5, 127.0" 도 돼요)', /https?:|\d+\.\d+/.test(clip) ? clip : '', '링크 또는 좌표')
+    if (!text) return
+    if (await savePlaceFromText(env, which, text)) await view.reload(true)
+    return
+  }
+  if (i === 1) {
     let loc
     try {
       Location.setAccuracyToBest()
@@ -1759,7 +1956,7 @@ function renderSettings (table, env, view) {
   K.kv(table, SCHEDULE_LABELS.marginMin, s.schedule.marginMin + '분', { onSelect: () => editSchedule(env, view, 'marginMin') })
 
   K.space(table)
-  K.header(table, '장소', '좌표는 이 아이폰에만 저장돼요')
+  K.header(table, '장소', '지도 앱 링크 붙여넣기 또는 지금 있는 곳 · 좌표는 이 아이폰에만 저장')
   K.kv(table, '집', s.places.home ? s.places.home.name : '미지정', { tone: s.places.home ? 'ink' : 'sub', onSelect: () => editPlace(env, view, 'home') })
   K.kv(table, '회사', s.places.work ? s.places.work.name : '미지정', { tone: s.places.work ? 'ink' : 'sub', onSelect: () => editPlace(env, view, 'work') })
   K.kv(table, '현재 위치로 날씨 보기', s.useCurrentLocation ? '켜짐' : '꺼짐', {
@@ -1795,7 +1992,7 @@ function renderSettings (table, env, view) {
   K.line(table, '공휴일: 한국천문연구원 달력자료 (2026~2028)', { small: true })
 }
 
-module.exports = { renderSettings }
+module.exports = { renderSettings, savePlaceFromText }
 
   },
   "ui/widget": function (module, exports, require) {

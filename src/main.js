@@ -18,6 +18,8 @@ const { loadWeather } = require('./data')
 const { buildBriefing } = require('./briefing')
 const { buildWidget, buildErrorWidget } = require('./ui/widget')
 const { runApp } = require('./ui/app')
+const { savePlaceFromText } = require('./ui/settings')
+const K = require('./ui/kit')
 const St = require('./state')
 const { seoulDateKey, formatTime } = require('./time')
 
@@ -75,6 +77,17 @@ async function run (ctx) {
       Script.setShortcutOutput(msg)
       return
     }
+  }
+
+  // 지도 앱 → 공유 → Scriptable(My Daily) 로 받은 장소 링크 → 집·회사로 저장
+  const shared = [...(args.urls || []), ...(args.plainTexts || [])].join(' ').trim()
+  if (shared && /https?:\/\/|\d+\.\d+\s*,\s*\d+\.\d+/.test(shared) && !config.runsInApp) {
+    const i = await K.choose('My Daily 장소로 저장', ['집으로 저장', '회사로 저장'], shared.slice(0, 120))
+    if (i >= 0) {
+      const ok = await savePlaceFromText({ settings: () => store.loadSettings(), saveSettings: s => store.saveSettings(s) }, i === 0 ? 'home' : 'work', shared)
+      if (ok) await K.notice('저장했어요', '위젯에 곧 반영돼요')
+    }
+    return
   }
 
   if (config.runsInApp) {

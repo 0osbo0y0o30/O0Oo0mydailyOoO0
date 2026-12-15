@@ -122,3 +122,46 @@ async function loadWeather ({ store, settings, inWidget, force, now }) {
 }
 
 module.exports = { loadWeather, currentLocation, placeNameOf, withTimeout }
+
+// ── 지도 앱 링크 → 좌표 (설정·공유 시트에서 사용) ──
+const { parseCoordinates, firstUrl } = require('./placeLink')
+
+/**
+ * 링크나 글자에서 좌표를 찾는다. 단축 링크는 한 번 열어 최종 주소·페이지에서 다시 찾는다.
+ * @returns {Promise<{lat, lon, name, source}|null>}
+ */
+async function resolvePlaceText (text) {
+  const direct = parseCoordinates(text)
+  if (direct) return direct
+  const url = firstUrl(text)
+  if (!url) return null
+  try {
+    const req = new Request(url)
+    req.timeoutInterval = 10
+    const body = await req.loadString()
+    const finalUrl = (req.response && req.response.url) || ''
+    const found = parseCoordinates(finalUrl) || parseCoordinates(String(body || '').slice(0, 300000))
+    if (!found) return null
+    if (!found.name) {
+      const m = /<meta[^>]+property="og:title"[^>]+content="([^"]{1,60})"/.exec(String(body || ''))
+      if (m) found.name = m[1].slice(0, 30)
+    }
+    return found
+  } catch (e) {
+    return null
+  }
+}
+
+/** 좌표 → '○○구 ○○동' 같은 확인용 주소 */
+async function describePoint (lat, lon) {
+  try {
+    const g = (await withTimeout(Location.reverseGeocode(lat, lon, 'ko_KR'), 6, '주소 시간 초과'))[0]
+    if (!g) return null
+    return [g.administrativeArea, g.locality, g.subLocality, g.thoroughfare].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' ')
+  } catch (e) {
+    return null
+  }
+}
+
+module.exports.resolvePlaceText = resolvePlaceText
+module.exports.describePoint = describePoint
