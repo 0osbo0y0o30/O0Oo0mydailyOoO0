@@ -20,13 +20,13 @@
 | Notification | 공식 확인 | `setTriggerDate`, `setDailyTrigger`, `setWeeklyTrigger`, `schedule()`(수정 후에도 다시 호출), `remove()`, `removePending(ids)`, `allPending()`, `identifier`(같은 값이면 덮어씀), `threadIdentifier`, `userInfo`, `openURL`, `addAction(title,url)`. **`removeAllPending()`은 다른 스크립트 알림까지 지우므로 사용 금지** | https://scriptable.app/docs/reference/notification/ |
 | 알림에서 스크립트 실행 | 공식 확인 | `openURL`에 `scriptable:///run/…` URL을 넣으면 탭 시 실행. 실행 시 `args.notification.userInfo` 로 내용 확인 | 위 링크, https://scriptable.app/docs/reference/args/ |
 | ListWidget | 공식 확인 | `refreshAfterDate`: "It is not guaranteed that the widget will refresh at exactly the specified date. The refresh rate of a widget is partly up to iOS/iPadOS." 위젯 실행에는 메모리 제한이 있음(수치는 미공개) | https://scriptable.app/docs/reference/listwidget/ |
-| **위젯 버튼 (신규)** | 공식 확인 · 기기 확인 필요 | `addButton(title,{id})`, `addToggle`, `addRefreshButton`. "Interactive controls require iOS or iPadOS 17 or later". 버튼을 누르면 위젯 안에서 스크립트가 실행되고 `args.widgetAction.id` 로 구분 → **앱을 열지 않고 출퇴근 기록 가능**. Phase 0 위젯의 "눌러서 테스트" 버튼으로 확인 | https://scriptable.app/docs/reference/listwidget/ , https://scriptable.app/docs/reference/args/ |
+| **위젯 버튼 (신규)** | 공식 확인 · **기기 확인 완료** | `addButton(title,{id})`, `addToggle`, `addRefreshButton`. "Interactive controls require iOS or iPadOS 17 or later". 버튼을 누르면 위젯 안에서 스크립트가 실행되고 `args.widgetAction.id` 로 구분 → **앱을 열지 않고 출퇴근 기록 가능**. Phase 0 위젯의 "눌러서 테스트" 버튼으로 확인 | https://scriptable.app/docs/reference/listwidget/ , https://scriptable.app/docs/reference/args/ |
 | 영역별 탭 URL | 공식 확인 | WidgetStack/Text/Image 의 `url`: "This is only supported in medium and large widgets." | https://scriptable.app/docs/reference/widgetstack/ |
 | 다크 모드 | 공식 확인 | `Color.dynamic(light, dark)`. `Device.isUsingDarkAppearance()`는 위젯에서 미지원 | https://scriptable.app/docs/reference/color/ , https://scriptable.app/docs/reference/device/ |
 | UITable / Alert | 공식 확인 | `addTextField`, `addSecureTextField`(키 입력용, 가림 표시), `textFieldValue(i)`. **텍스트 입력은 `presentAlert()`에서만** (`presentSheet()`는 입력창 미지원) | https://scriptable.app/docs/reference/alert/ , https://scriptable.app/docs/reference/uitable/ |
 | Location | 공식 확인 · 기기 확인 필요 | `current()`, 정확도 설정, `reverseGeocode`. 위젯에서 동작하는지는 문서에 언급 없음 → 실패 시 설정한 집/회사 좌표로 대체 | https://scriptable.app/docs/reference/location/ |
 | FileManager | 공식 확인 | `local()` / `iCloud()`. `libraryDirectory()`는 파일 앱에 보이지 않는 장기 보관 위치 → **설정·기록·코드 저장 위치로 사용** | https://scriptable.app/docs/reference/filemanager/ |
-| importModule | 공식 확인 · 기기 확인 필요 | 찾는 순서: ①가져오는 파일 기준 상대 경로 ②iCloud Scriptable 폴더 ③앱 그룹 폴더 ④로컬 폴더. "You can specify a file path rather than the name of a file e.g. importModule('/lib/foo')". `libraryDirectory()` 같은 **임의 절대 경로를 받는지는 명시 없음** → 로더는 importModule 실패 시 파일을 직접 읽어 실행하도록 대비했고, 어떤 방식이 쓰였는지 위젯에 표시 | https://scriptable.app/docs/reference/importmodule/ |
+| importModule | 공식 확인 · **기기 확인 완료** | 찾는 순서: ①가져오는 파일 기준 상대 경로 ②iCloud Scriptable 폴더 ③앱 그룹 폴더 ④로컬 폴더. "You can specify a file path rather than the name of a file e.g. importModule('/lib/foo')". `libraryDirectory()` 같은 **임의 절대 경로를 받는지는 명시 없음** → 로더는 importModule 실패 시 파일을 직접 읽어 실행하도록 대비했고, 어떤 방식이 쓰였는지 위젯에 표시 | https://scriptable.app/docs/reference/importmodule/ |
 | args | 공식 확인 | `queryParameters`(URL), `shortcutParameter`(단축어 Run Script 입력), `widgetParameter`, `notification`, `widgetAction` | https://scriptable.app/docs/reference/args/ |
 | URL 스킴 | 공식 확인 | `scriptable:///run/스크립트이름` (이름은 URL 인코딩), `scriptable:///open/…`, `scriptable:///add`. `https://open.scriptable.app/run/…` 도 가능. `URLScheme.forRunningScript()` | https://scriptable.app/docs/reference/urlscheme/ |
 | Request | 공식 확인 | `headers`(→ `Authorization: KakaoAK …` 지정 가능), `timeoutInterval`(초), `loadString/loadJSON`, 완료 후 `response.statusCode` | https://scriptable.app/docs/reference/request/ |
@@ -98,10 +98,12 @@
   - 다른 앱의 위젯을 My Daily 위젯 안에 넣는 것은 iOS 구조상 불가
   - 대신 My Daily 위젯의 한 영역을 탭하면 그 단축어를 실행하도록 연결 가능(`shortcuts://run-shortcut?name=…` — 기기 확인 필요). Phase 2에서 설정 화면에 "길찾기 단축어 이름" 항목 추가 예정
 
-## 8. Phase 0 기기 확인 항목 (사용자 아이폰)
+## 8. Phase 0 기기 확인 결과 (2026-12-15, 사용자 아이폰 스크린샷)
 
-- [ ] 로더 첫 실행 시 코드 다운로드 성공
-- [ ] 위젯에 표시된 "불러오기 방식"이 `importModule`인지 `직접 실행(대체)`인지 → importModule 절대 경로 지원 여부 확정
-- [ ] 위젯 "눌러서 테스트" 버튼이 앱을 열지 않고 횟수를 올리는지 → 위젯 버튼(iOS 17+) 지원 확정
-- [ ] 라이트/다크 모드 모두 글자가 잘 보이는지
-- [ ] 위젯이 15–60분 간격으로 시각이 바뀌는지 (iOS 결정)
+- [x] 로더 첫 실행 시 코드 다운로드 성공 (0.0.1, `a7b0b81`, "최신 버전")
+- [x] **importModule 이 `FileManager.local().libraryDirectory()` 안의 절대 경로를 받는다** → 화면의 "불러오기 방식: importModule". 대체 실행 경로는 안전장치로 유지
+- [x] **위젯 버튼(iOS 17+)이 동작한다** → "버튼 테스트 5회". 앱을 열지 않고 위젯 안에서 기록 가능 → Phase 1 수동 출퇴근 기록을 위젯 버튼으로 구현
+- [x] 다크 모드 표시 정상
+- [ ] 라이트 모드 표시
+- [ ] 버튼 외 영역 탭 시 앱 메뉴 열림
+- [ ] 15–60분 간격 자동 갱신
