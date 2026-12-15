@@ -1,4 +1,4 @@
-# 검증 기록 (Phase 0)
+# 검증 기록 (Phase 0~2)
 
 작성일: 2026-12-15 · 원칙: 구현 전에 공식 문서로 확인하고, 확인하지 못한 것은 "미확인"으로 남긴다.
 
@@ -123,3 +123,27 @@
 - [ ] 라이트 모드 표시
 - [ ] 버튼 외 영역 탭 시 앱 메뉴 열림
 - [ ] 15–60분 간격 자동 갱신
+
+## 9. Phase 2 — 교통 (2026-12-15 공식 문서로 확인)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 카카오 대중교통 경로 응답 구조 | 공식 확인 | `routes[].steps[].properties`: `type`(BUS/SUBWAY/WALKING), `time`(초), `distance`, `stops[].name`, `vehicles[].name/type`, `guidance`. → 첫 탑승 정류장·노선을 알 수 있어 **설정 정류장의 실시간 도착과 연결** 가능 | https://developers.kakao.com/docs/latest/ko/kakaomap/rest-api |
+| 카카오 키워드 장소 검색 | 공식 확인 | `GET /v2/local/search/keyword.json?query=&x=&y=&radius=(≤20000)`, `documents[].place_name/x/y/road_address_name`. 하루 100,000건 | 위 링크 |
+| 카카오맵 API 사용 설정 | 공식 확인 | 앱 생성 → [카카오맵] > [사용 설정] 상태 ON. **계정 기준 처음 켠 앱 하나에만 무료 쿼터**. REST API 키는 [앱] > [플랫폼 키] > [REST API 키] (호출 허용 IP는 선택). 무료량 초과 시 HTTP 400, 코드 -10 | https://developers.kakao.com/docs/latest/ko/kakaomap/common , https://developers.kakao.com/docs/latest/ko/app-setting/app |
+| 서울 정류소정보조회 | 공식 확인 (활용가이드 docx) | `http://ws.bus.go.kr/api/rest/stationinfo/getStationByName?stSrch=` → `stId, stNm, tmX, tmY(WGS84), arsId`. `getStationByUid?arsId=` → 정류장의 노선별 `rtNm, adirection, arrmsg1/2('2분후[2번째 전]'), traTime1/2(초), isLast1/2, firstTm, lastTm, term`. **`resultType=json` 지원**. headerCd 0 정상, 3 정류소 없음, 4 결과 없음, 8 운행 종료. 개발계정 1,000건/일, 자동승인 | https://www.data.go.kr/data/15000303/openapi.do (서울특별시_정류소정보조회_서비스_활용가이드_20250924.docx) |
+| 서울 버스도착정보조회 | 공식 확인 | 노선 기준 기능(getArrInfoByRouteAll 등)만 있음 → 정류장 기준 도착은 위 `getStationByUid` 사용 | https://www.data.go.kr/data/15000314/openapi.do |
+| 경기 정류소 조회 v2 | 공식 확인 (페이지 내 명세) | `apis.data.go.kr/6410000/busstationservice/v2/getBusStationListv2?keyword=&format=json` → `stationId, stationName, mobileNo, x, y, regionName`. `getBusStationViaRouteListv2?stationId=` → `routeName, routeDestName` | https://www.data.go.kr/data/15080666/openapi.do |
+| 경기 버스도착정보 v2 | 공식 확인 (페이지 내 명세) | `.../busarrivalservice/v2/getBusArrivalListv2?stationId=&format=json` → `routeName, routeDestName, predictTime1/2(분), locationNo1/2, remainSeatCnt1/2(-1 정보없음), flag(RUN/PASS/STOP/WAIT)` | https://www.data.go.kr/data/15080346/openapi.do |
+| 서울 실시간 지하철 | 공식 확인 + 기기 확인 필요 | "서울시 이외의 역구간은 미제공 (예, 광명, 서동탄, 춘천 등)". recptnDt 보정 필요. 샘플키로는 '서울'역만. 응답 항목(`barvlDt, arvlMsg2, arvlCd, updnLine, trainLineNm, bstatnNm, lstcarAt`)은 널리 쓰이는 형식 기준으로 구현 → **사용자 키로 연결 테스트에서 확인** | https://data.seoul.go.kr/dataList/OA-12764/F/1/datasetView.do |
+| 서울교통공사 지하철 알림정보 | 공식 확인 (페이지 내 명세) | `apis.data.go.kr/B553766/ntce/getNtceList?dataType=JSON&srchStartNoftOcrnYmd=&srchEndNoftOcrnYmd=` → `noftTtl, noftCn, noftOcrnDt, lineNmLst, xcseSitnBgngDt, xcseSitnEndDt, nonstopYn` | https://www.data.go.kr/data/15144070/openapi.do |
+| 특일정보(공휴일) | 공식 확인 | 개발계정 10,000건, 자동승인. `getRestDeInfo?solYear=&_type=json` → `locdate, dateName, isHoliday`. 그 해 자료가 오면 코드 기본 목록 대신 API 목록을 기준으로 함 | https://www.data.go.kr/data/15012690/openapi.do |
+| 공공데이터포털 오류 | 공식 확인 | 게이트웨이 오류 코드(20 서비스 접근 거부, 22 한도 초과, 30 미등록 키 등)를 한국어로 안내 | 위 각 페이지 "에러코드" 표 |
+| http 주소 | **기기 확인 필요** | 서울 버스(`ws.bus.go.kr`)·서울 지하철(`swopenAPI.seoul.go.kr`) 공식 주소가 http. Scriptable `Request` 가 http 를 허용하는지는 연결 테스트로 확인 | — |
+| 버스 운행 장애 공식 API | 미확인 | 찾지 못함 → 실시간 도착 이상·소요시간 증가로 대체하고 그 사실을 표시 | — |
+
+→ 설계 결정
+- 카카오 경로 응답은 **저장하지 않는다**(테스트로 확인: 앱 실행 후 어떤 파일에도 경로 내용이 없음). 저장하는 것은 하루 호출 수(숫자)뿐.
+- 공공 API 응답 중 저장하는 것: 공휴일 목록(30일), 지하철 공지(10분). 실시간 도착은 저장하지 않는다(오래된 도착 시간은 오해를 부름 → 실패 시 "조회 불가").
+- 오류 문구는 표시 전에 키 값·`serviceKey=`·`KakaoAK`·지하철 URL의 키 부분을 지운다(`redact`, 테스트 포함).
+- 하루 호출 한도를 우리 쪽에서 먼저 센다 → [docs/rules-transit.md](rules-transit.md)

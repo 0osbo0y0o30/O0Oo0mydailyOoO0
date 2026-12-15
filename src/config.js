@@ -23,8 +23,14 @@ const DEFAULT_SETTINGS = {
   places: { home: null, work: null },
   // 지도 길찾기 연결: 단축어 이름이 있으면 그 단축어를, 없으면 카카오맵 링크를 연다
   routeShortcuts: { toWork: '', toHome: '' },
-  useCurrentLocation: true
+  useCurrentLocation: true,
+  // 출근용·퇴근용 정류장·역 (각 최대 3개). 기기 로컬 파일에만 저장
+  //  버스:   { kind:'bus', provider:'seoul'|'gg', id, no, name, region, routes:['5530'], walkMin }
+  //  지하철: { kind:'subway', name, subwayId, lineName, updn, dirLabel, walkMin }
+  transit: { toWork: [], toHome: [] }
 }
+
+const MAX_STOPS = 3
 
 const SCHEDULE_TIME_KEYS = ['wake', 'leave', 'start', 'end', 'lunchStart', 'lunchEnd', 'bed', 'overtimeEnd']
 const SCHEDULE_LABELS = {
@@ -49,6 +55,23 @@ function validPlace (p) {
     Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180
 }
 
+const str = (v, n) => String(v == null ? '' : v).trim().slice(0, n)
+
+/** 정류장·역 설정 하나를 검증·정리. 이상하면 null */
+function cleanStop (s) {
+  if (!s || typeof s !== 'object') return null
+  const walk = Number(s.walkMin)
+  const walkMin = Number.isFinite(walk) && walk >= 0 && walk <= 60 ? Math.round(walk) : 5
+  if (s.kind === 'bus' && (s.provider === 'seoul' || s.provider === 'gg') && str(s.id, 20) && str(s.name, 40)) {
+    const routes = Array.isArray(s.routes) ? s.routes.map(r => str(r, 20)).filter(Boolean).slice(0, 10) : []
+    return { kind: 'bus', provider: s.provider, id: str(s.id, 20), no: str(s.no, 10), name: str(s.name, 40), region: str(s.region, 20), routes, walkMin }
+  }
+  if (s.kind === 'subway' && str(s.name, 30) && str(s.subwayId, 6)) {
+    return { kind: 'subway', name: str(s.name, 30), subwayId: str(s.subwayId, 6), lineName: str(s.lineName, 20), updn: str(s.updn, 4), dirLabel: str(s.dirLabel, 40), walkMin }
+  }
+  return null
+}
+
 /** 저장된 값(일부 손상 가능)을 기본값과 합친다. 이상한 값은 기본값으로. */
 function mergeSettings (saved) {
   const out = clone(DEFAULT_SETTINGS)
@@ -70,6 +93,10 @@ function mergeSettings (saved) {
     if (typeof r[k] === 'string') out.routeShortcuts[k] = r[k].trim().slice(0, 60)
   }
   if (typeof saved.useCurrentLocation === 'boolean') out.useCurrentLocation = saved.useCurrentLocation
+  const t = saved.transit || {}
+  for (const k of ['toWork', 'toHome']) {
+    if (Array.isArray(t[k])) out.transit[k] = t[k].map(cleanStop).filter(Boolean).slice(0, MAX_STOPS)
+  }
   return out
 }
 
@@ -108,5 +135,7 @@ module.exports = {
   mergeSettings,
   validateSchedule,
   scheduleMinutes,
-  validPlace
+  validPlace,
+  cleanStop,
+  MAX_STOPS
 }

@@ -7,17 +7,18 @@ const { color } = require('./widget')
 const { nextHoliday } = require('../holidays')
 const { renderSettings } = require('./settings')
 const { UMBRELLA } = require('../weather')
+const { renderTransit } = require('./transit')
 
-const TABS = [['home', '홈'], ['weather', '날씨'], ['work', '근무'], ['life', '생활'], ['settings', '설정']]
+const TABS = [['home', '홈'], ['weather', '날씨'], ['transit', '교통'], ['work', '근무'], ['life', '생활'], ['settings', '설정']]
 
 function tabBar (table, tab, go) {
   const r = new UITableRow()
   r.height = 48
   for (const [key, label] of TABS) {
     const c = UITableCell.button(label)
-    c.widthWeight = 20
+    c.widthWeight = 16
     c.titleColor = color(key === tab ? 'accent' : 'sub')
-    c.titleFont = key === tab ? Font.boldSystemFont(16) : Font.systemFont(15)
+    c.titleFont = key === tab ? Font.boldSystemFont(15) : Font.systemFont(14)
     c.onTap = () => go(key)
     r.addCell(c)
   }
@@ -106,7 +107,7 @@ function renderWork (table, b, env) {
     K.line(table, '오늘은 쉬는 날이에요', { bold: true })
   }
   K.kv(table, '이번 주 진행률', `${b.week.pct}%`, { note: `남은 근무일 ${b.week.workdaysLeft}일 · 공휴일·연차·반차 반영` })
-  const nh = nextHoliday(b.todayKey)
+  const nh = nextHoliday(b.todayKey, b.extraHolidays)
   if (nh) {
     const days = Math.round((T.msAtSeoul(nh.key, 0) - T.msAtSeoul(b.todayKey, 0)) / 86400000)
     K.kv(table, '다음 공휴일', `${nh.name} · ${days === 0 ? '오늘' : 'D-' + days}`, { note: T.formatDateKey(nh.key) })
@@ -153,14 +154,23 @@ async function runApp (env, initialTab) {
   const table = new UITable()
   table.showSeparators = true
   let tab = TABS.some(t => t[0] === initialTab) ? initialTab : 'home'
+  let transitDir = null
   let data = await env.load(false)
 
   const view = {
     weatherError: null,
     async reload (force) {
-      data = await env.load(!!force)
+      data = await env.load(!!force, transitDir)
       render()
     },
+    /** 교통 탭에서 출근길·퇴근길 고르기 → 그 방향으로 다시 조회 */
+    async showTransit (dir) {
+      transitDir = dir
+      tab = 'transit'
+      data = await env.load(false, dir)
+      render()
+    },
+    go (key) { tab = key; render() },
     async record (type) {
       env.saveState(St.recordEvent(env.state(), data.b.todayKey, type, Date.now()))
       await view.reload(false)
@@ -238,6 +248,7 @@ async function runApp (env, initialTab) {
     try {
       if (tab === 'home') renderHome(table, data.b, view)
       else if (tab === 'weather') renderWeather(table, data.b, view)
+      else if (tab === 'transit') renderTransit(table, data.b, view)
       else if (tab === 'work') renderWork(table, data.b, view)
       else if (tab === 'life') renderLife(table, data.b, view)
       else renderSettings(table, env, view)

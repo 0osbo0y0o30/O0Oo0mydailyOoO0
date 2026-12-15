@@ -17,6 +17,7 @@ const PALETTE = {
   danger: ['#C4231A', '#FF6961']
 }
 const TONE_SYMBOL = { warm: 'arrow.up', cold: 'arrow.down', same: 'equal' }
+const { timesText } = require('../transit/plan')
 
 function color (name) {
   const p = PALETTE[name] || PALETTE.ink
@@ -164,6 +165,46 @@ function alertLines (w, b, max) {
   }
 }
 
+/** 교통 줄: 경로 요약(카카오) + 정류장·역 실시간 도착. 그린 줄 수를 돌려준다 */
+function transitRows (w, b, maxRows, withRoute) {
+  const trip = b.trip
+  if (!trip) return 0
+  const rows = []
+  for (const s of trip.stops) {
+    if (s.error && !s.rows.length) rows.push({ s, err: s.error })
+    for (const r of s.rows) rows.push({ s, r })
+  }
+  if (!rows.length && !(withRoute && trip.route)) return 0
+  const box = vstack(w, 3)
+  box.url = tabUrl('transit')
+  let n = 0
+  if (withRoute && trip.route) {
+    const h = hstack(box, 5)
+    symbol(h, 'point.topleft.down.curvedto.point.bottomright.up', 13, 'sub')
+    text(h, trip.route.summary, 13, 'semibold', 'ink', { scale: 0.7 })
+    h.addSpacer()
+    text(h, '경로 ' + trip.route.totalMin + '분', 12, 'regular', 'sub', { scale: 0.8 })
+    n++
+  }
+  for (const it of rows.slice(0, maxRows)) {
+    const h = hstack(box, 5)
+    symbol(h, it.s.kind === 'subway' ? 'tram.fill' : 'bus', 13, 'sub')
+    if (it.err) {
+      text(h, it.s.name, 13, 'semibold', 'ink', { scale: 0.7 })
+      h.addSpacer()
+      text(h, '조회 불가', 12, 'regular', 'sub')
+    } else {
+      text(h, it.r.route, 13, 'semibold', 'ink', { scale: 0.7 })
+      if (it.r.dest) text(h, it.r.dest, 11, 'regular', 'sub', { scale: 0.7 })
+      h.addSpacer()
+      const t = timesText(it.r)
+      text(h, t, 13, 'semibold', it.r.times.length ? 'ok' : 'sub', { scale: 0.7 })
+    }
+    n++
+  }
+  return n
+}
+
 function bottomBar (w, b, family) {
   const row = hstack(w, 8)
   const canButton = typeof row.addButton === 'function'
@@ -182,9 +223,15 @@ function footer (w, b) {
   const parts = []
   if (b.weather) parts.push(b.weather.dataLabel)
   else parts.push('날씨 조회 불가')
-  if (b.late || b.homeEta) parts.push('통근 ' + (b.go.source === 'personal' ? '개인 통계' : '설정값') + ' 추정')
+  if (b.trip) parts.push('교통 ' + formatClock(b.trip.fetchedAt) + ' 조회')
+  else if (b.late || b.homeEta) parts.push('통근 ' + (b.go.source === 'personal' ? '개인 통계' : '설정값') + ' 추정')
   parts.push('그림 ' + b.timeText)
   text(w, parts.join(' · '), 10, 'regular', 'sub', { scale: 0.7 })
+}
+
+function formatClock (msv) {
+  const d = new Date(msv + 9 * 3600000)
+  return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0')
 }
 
 function baseWidget (now) {
@@ -208,8 +255,12 @@ function buildLarge (b, now) {
   const focus = vstack(w, 5)
   focus.url = tabUrl('work')
   for (const line of b.focus) {
-    focusRow(focus, line, 16)
+    focusRow(focus, line, line.kind === 'board' ? 14 : 16)
     if (line.progress != null) progressBar(focus, line.progress)
+  }
+  if (b.trip) {
+    w.addSpacer(6)
+    transitRows(w, b, b.alerts.length >= 2 ? 1 : 2, true)
   }
   w.addSpacer(6)
   divider(w)
@@ -236,7 +287,7 @@ function buildMedium (b, now) {
   if (b.focus[0]) focusRow(focus, b.focus[0], 14)
   w.addSpacer()
   if (b.alerts.length) alertLines(w, b, 1)
-  else if (b.weather) weatherLines(w, { ...b, weather: { ...b.weather, outfit: null } })
+  else if (b.trip && transitRows(w, b, 1, false)) { /* 교통 한 줄 */ } else if (b.weather) weatherLines(w, { ...b, weather: { ...b.weather, outfit: null } })
   if (b.next) {
     w.addSpacer(4)
     bottomBar(w, b, 'medium')

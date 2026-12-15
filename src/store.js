@@ -4,7 +4,16 @@
 const { mergeSettings } = require('./config')
 const { normalizeState } = require('./state')
 
-const FILES = { settings: 'settings.json', state: 'state.json', weather: 'weather-cache.json' }
+// quota: 오늘 API 호출 횟수(숫자만) · holidays: 특일정보 API 공휴일 목록 · notices: 지하철 공지(10분 보관)
+// 카카오 경로 응답은 어떤 파일에도 저장하지 않는다.
+const FILES = {
+  settings: 'settings.json',
+  state: 'state.json',
+  weather: 'weather-cache.json',
+  quota: 'quota.json',
+  holidays: 'holidays.json',
+  notices: 'notice-cache.json'
+}
 
 function createStore (fm, dir) {
   const path = name => fm.joinPath(dir, name)
@@ -30,7 +39,14 @@ function createStore (fm, dir) {
     saveWeather: w => write(FILES.weather, w),
     resetSettings: () => remove(FILES.settings),
     resetState: () => remove(FILES.state),
-    resetWeather: () => remove(FILES.weather)
+    resetWeather: () => remove(FILES.weather),
+    loadQuota: () => read(FILES.quota),
+    saveQuota: q => write(FILES.quota, q),
+    loadHolidays: () => read(FILES.holidays),
+    saveHolidays: h => write(FILES.holidays, h),
+    loadNotices: () => read(FILES.notices),
+    saveNotices: n => write(FILES.notices, n),
+    resetCaches: () => { remove(FILES.weather); remove(FILES.notices); remove(FILES.holidays) }
   }
 }
 

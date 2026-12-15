@@ -52,9 +52,44 @@ const HOLIDAYS = {
 
 const COVERED_YEARS = [2026, 2027, 2028]
 
-/** 'YYYY-MM-DD' → 공휴일 이름 또는 null. extra 는 API로 받은 추가 목록(같은 형식) */
+/** extra(API로 받은 목록)에 그 해가 들어 있는지 */
+function extraHasYear (extra, year) {
+  if (!extra) return false
+  const p = year + '-'
+  for (const k in extra) if (k.startsWith(p)) return true
+  return false
+}
+
+/**
+ * 'YYYY-MM-DD' → 공휴일 이름 또는 null.
+ * extra 는 특일정보 API로 받은 목록(같은 형식). 그 해 자료가 있으면 API 자료를 기준으로 한다
+ * (기본 목록은 공식 발표 전 자료라 바뀔 수 있음).
+ */
 function holidayName (dateKey, extra) {
-  return (extra && extra[dateKey]) || HOLIDAYS[dateKey] || null
+  if (extra && extraHasYear(extra, dateKey.slice(0, 4))) return extra[dateKey] || null
+  return HOLIDAYS[dateKey] || null
+}
+
+/** 특일정보 API getRestDeInfo 응답 → { 'YYYY-MM-DD': 이름 } (쉬는 날만) */
+function parseRestDe (j) {
+  const r = (j && (j.response || j)) || {}
+  const h = r.header || {}
+  if (h.resultCode != null && String(h.resultCode) !== '00') throw new Error(String(h.resultMsg || '공휴일 조회 실패'))
+  let items = r.body && r.body.items
+  items = items && items.item != null ? items.item : []
+  if (!Array.isArray(items)) items = [items]
+  const out = {}
+  for (const it of items) {
+    const d = String(it.locdate || '')
+    if (!/^\d{8}$/.test(d) || String(it.isHoliday || 'Y') !== 'Y') continue
+    out[d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6, 8)] = String(it.dateName || '공휴일').trim()
+  }
+  return out
+}
+
+function restDeUrl (key, year) {
+  const { qs } = require('./transit/common')
+  return 'https://apis.data.go.kr/B090041/openapi/service/SpcdeInfoService/getRestDeInfo?' + qs({ serviceKey: key, solYear: year, numOfRows: 100, _type: 'json' })
 }
 
 /** 기본 목록이 이 해를 포함하는지 (없으면 "공휴일 정보 없음" 안내용) */
@@ -67,12 +102,12 @@ function isYearCovered (year, extra) {
 function nextHoliday (fromKey, extra) {
   const all = { ...HOLIDAYS, ...(extra || {}) }
   const key = Object.keys(all).sort().find(k => {
-    if (k < fromKey) return false
+    if (k < fromKey || !holidayName(k, extra)) return false
     const [y, m, d] = k.split('-').map(Number)
     const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay()
     return wd !== 0 && wd !== 6
   })
-  return key ? { key, name: all[key] } : null
+  return key ? { key, name: holidayName(key, extra) } : null
 }
 
-module.exports = { HOLIDAYS, COVERED_YEARS, holidayName, isYearCovered, nextHoliday }
+module.exports = { HOLIDAYS, COVERED_YEARS, holidayName, isYearCovered, nextHoliday, parseRestDe, restDeUrl, extraHasYear }

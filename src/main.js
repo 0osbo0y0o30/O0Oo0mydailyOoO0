@@ -22,6 +22,27 @@ const { savePlaceFromText } = require('./ui/settings')
 const K = require('./ui/kit')
 const St = require('./state')
 const { seoulDateKey, formatTime } = require('./time')
+const { loadTransit, loadHolidays } = require('./transit/fetch')
+const { transitNeed } = require('./transit/plan')
+const { today } = require('./schedule')
+const { scheduleMinutes } = require('./config')
+const Sec = require('./secrets')
+
+/**
+ * 교통 조회 출발·도착점. 출발 기록이 있고 현재 위치를 알면 현재 위치에서, 아니면 집(회사)에서.
+ * 경로를 집 기준으로 받았는데 이미 출발했다면 출발 시각부터 계산한다(originAtMs).
+ */
+function tripEnds (dir, settings, events, place, nowMs) {
+  const { home, work } = settings.places
+  const toWork = dir === 'toWork'
+  const leftAt = toWork ? events.leave : events.out
+  const gps = place && place.source === 'gps' ? place.point : null
+  const start = toWork ? home : work
+  const end = toWork ? work : home
+  const named = (p, n) => p ? { lat: p.lat, lon: p.lon, name: n } : null
+  if (leftAt && gps) return { from: named(gps, '현재 위치'), to: named(end, toWork ? '회사' : '집'), originAtMs: nowMs }
+  return { from: named(start, toWork ? '집' : '회사'), to: named(end, toWork ? '회사' : '집'), originAtMs: leftAt || nowMs }
+}
 
 function eventFromInput () {
   const q = args.queryParameters || {}
@@ -45,13 +66,30 @@ async function run (ctx) {
   const store = createStore(fm, ctx.storageDir)
   const inWidget = config.runsInWidget
 
-  async function load (force) {
+  /**
+   * @param {boolean} force 날씨 새로 조회
+   * @param {'toWork'|'toHome'|null} [dirWanted] 앱 교통 탭에서 고른 방향 (없으면 시간대로 자동)
+   */
+  async function load (force, dirWanted) {
     const now = new Date()
     const settings = store.loadSettings()
     const state = store.loadState()
-    const r = await loadWeather({ store, settings, inWidget, force, now })
-    const b = buildBriefing({ now, settings, state, weather: r.weather, place: r.place })
+    const [r, extraHolidays] = await Promise.all([
+      loadWeather({ store, settings, inWidget, force, now }),
+      loadHolidays({ store, now, allowFetch: !inWidget }).catch(() => null)
+    ])
+    let transit = null
+    const pre = today({ now, state, base: scheduleMinutes(settings.schedule), extraHolidays })
+    const dir = dirWanted || transitNeed(pre)
+    const configured = settings.transit.toWork.length + settings.transit.toHome.length > 0
+    if (dir && (configured || Sec.has('kakao'))) {
+      const ends = tripEnds(dir, settings, pre.events || {}, r.place, now.getTime())
+      transit = await loadTransit({ store, settings, dir, from: ends.from, to: ends.to, inWidget, now })
+      transit.originAtMs = ends.originAtMs
+    }
+    const b = buildBriefing({ now, settings, state, weather: r.weather, place: r.place, extraHolidays, transit })
     b.weatherError = r.error
+    b.transitDir = dir || null
     return { b, weatherError: r.error }
   }
 
@@ -116,4 +154,4 @@ async function run (ctx) {
   Script.setShortcutOutput(`${b.modeName} · ${b.weather ? b.weather.headline.text : '날씨 조회 불가'}`)
 }
 
-module.exports = { run }
+module.exports = { run, tripEnds }
