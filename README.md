@@ -3,12 +3,12 @@
 아이폰 홈 화면용 개인 생활 비서 위젯입니다. [Scriptable](https://scriptable.app/) 앱 위에서 동작합니다.
 현재 시간·요일·날씨·근무 상태·출퇴근 교통을 종합해 "지금 필요한 정보"를 보여주는 것이 목표입니다.
 
-> 현재 단계: **Phase 1 — 키 없이 동작하는 날씨·근무·생활 위젯** (교통 실시간은 Phase 2)
+> 현재 단계: **Phase 2 — 교통 (카카오 경로 + 서울·경기 버스·서울 지하철 실시간, 지각 위험)**
 
 ## 설치
 
 1. [설치 1단계 — Scriptable 설치하고 위젯 올리기](docs/setup-01-scriptable.md)
-2. 설치 2단계 — API 키 발급 (Phase 2에서 추가 예정)
+2. [설치 2단계 — 교통 API 키 받기 · 정류장·역 등록](docs/setup-02-api-keys.md)
 3. 설치 3단계 — 출퇴근 자동화 단축어 (Phase 3에서 추가 예정)
 
 문제가 생기면 [문제 해결](docs/troubleshooting.md)을 보세요.
@@ -46,6 +46,6 @@ npm run check                # 위 세 가지 모두 (커밋 전에 실행)
 
 - 날씨·미세먼지: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0)
 - 공휴일: [한국천문연구원 달력자료](https://astro.kasi.re.kr/life/post/calendarData)
-- 교통·장소 (Phase 2): 카카오맵 API, 서울 열린데이터광장, 공공데이터포털
+- 교통·장소: 카카오맵 API(경로·장소 검색), 서울 열린데이터광장(지하철 실시간), 공공데이터포털(서울·경기 버스, 특일정보, 서울교통공사 알림정보)
 
-자세한 검증 결과와 공식 문서 링크는 [docs/verification.md](docs/verification.md), 화면의 판단 기준(우산·옷차림·생활 지수 등)은 [docs/rules-weather.md](docs/rules-weather.md)에 있습니다.
+자세한 검증 결과와 공식 문서 링크는 [docs/verification.md](docs/verification.md), 화면의 판단 기준은 [날씨·생활](docs/rules-weather.md), [교통·지각 위험](docs/rules-transit.md)에 있습니다.

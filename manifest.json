@@ -1,12 +1,12 @@
 {
   "name": "My Daily",
-  "version": "0.1.1",
-  "phase": 1,
+  "version": "0.2.0",
+  "phase": 2,
   "minLoaderVersion": 1,
   "bundle": {
     "path": "dist/mydaily.js",
-    "hash": "3afea607d7725adb",
-    "length": 100786,
+    "hash": "802b5f23c64a5e65",
+    "length": 174037,
     "endMarker": "/* MYDAILY-BUNDLE-END */"
   }
 }

@@ -5,6 +5,8 @@ const K = require('./kit')
 const { SCHEDULE_TIME_KEYS, SCHEDULE_LABELS, validateSchedule } = require('../config')
 const { updateStatusText } = require('../status')
 const { formatKoreanDate, formatTime } = require('../time')
+const Sec = require('../secrets')
+const { renderTransitSettings, searchPlace } = require('./transit')
 
 const TIME_ORDER = ['wake', 'leave', 'start', 'lunchStart', 'lunchEnd', 'end', 'overtimeEnd', 'bed']
 
@@ -33,15 +35,22 @@ async function editSchedule (env, view, key) {
  * @returns {Promise<boolean>} 저장했는지
  */
 async function savePlaceFromText (env, which, text) {
-  const { resolvePlaceText, describePoint } = require('../data')
+  const { resolvePlaceText } = require('../data')
   const label = which === 'home' ? '집' : '회사'
   const p = await resolvePlaceText(text)
   if (!p) {
     await K.notice('좌표를 찾지 못했어요',
       '이 링크에는 위치 좌표가 없어요.\n\nApple 지도에서 장소 → 공유 → "복사"로 받은 링크가 가장 잘 돼요. ' +
-      '카카오맵·네이버 지도 장소 링크는 좌표가 빠져 있는 경우가 많아요(카카오 키를 넣는 Phase 2부터는 장소 이름 검색으로 지정할 수 있어요).')
+      '카카오맵·네이버 지도 장소 링크는 좌표가 빠져 있는 경우가 있어요. 카카오 키를 넣었다면 "이름으로 검색"을 써 보세요.')
     return false
   }
+  return savePlacePoint(env, which, p)
+}
+
+/** 좌표 하나를 확인 → 이름 → 저장 (링크·검색 공통) */
+async function savePlacePoint (env, which, p) {
+  const { describePoint } = require('../data')
+  const label = which === 'home' ? '집' : '회사'
   const lat = Math.round(p.lat * 1e5) / 1e5
   const lon = Math.round(p.lon * 1e5) / 1e5
   const where = await describePoint(lat, lon)
@@ -67,6 +76,7 @@ async function editPlace (env, view, which) {
   const s = env.settings()
   const cur = s.places[which]
   const opts = ['지도 앱 링크 붙여넣기', '지금 있는 곳으로 지정']
+  if (Sec.has('kakao')) opts.push('이름으로 검색 (카카오)')
   if (cur) opts.push('이름 바꾸기', '지우기')
   const i = await K.choose(label + ' 위치', opts,
     '지도 앱에 저장해 둔 ' + label + ' → 공유 → 복사 한 뒤 "링크 붙여넣기"를 고르세요. 지금 그곳에 있다면 "지금 있는 곳"도 돼요.')
@@ -77,6 +87,10 @@ async function editPlace (env, view, which) {
     const text = await K.ask(label + ' 링크', '복사한 지도 링크를 붙여넣으세요 (좌표 "37.5, 127.0" 도 돼요)', /https?:|\d+\.\d+/.test(clip) ? clip : '', '링크 또는 좌표')
     if (!text) return
     if (await savePlaceFromText(env, which, text)) await view.reload(true)
+    return
+  }
+  if (opts[i] === '이름으로 검색 (카카오)') {
+    if (await searchPlace(env, which, savePlacePoint)) await view.reload(true)
     return
   }
   if (i === 1) {
@@ -120,11 +134,12 @@ async function editShortcut (env, view, key) {
 }
 
 async function resetData (env, view, what) {
-  const names = { settings: '설정(근무시간·장소·단축어)', state: '출퇴근 기록과 근무 상태', weather: '날씨 임시 저장' }
+  const names = { settings: '설정(근무시간·장소·단축어·정류장)', state: '출퇴근 기록과 근무 상태', weather: '날씨·공휴일·공지 임시 저장', keys: '저장된 API 키 전부' }
   if (!(await K.confirm('초기화', names[what] + '을(를) 지울까요? 되돌릴 수 없어요.', '지우기', true))) return
   if (what === 'settings') env.store.resetSettings()
   if (what === 'state') env.store.resetState()
-  if (what === 'weather') env.store.resetWeather()
+  if (what === 'weather') env.store.resetCaches()
+  if (what === 'keys') Sec.removeAll()
   await view.reload(true)
 }
 
@@ -150,14 +165,14 @@ function renderSettings (table, env, view) {
   K.kv(table, '집 가는 길', s.routeShortcuts.toHome || '카카오맵', { tone: s.routeShortcuts.toHome ? 'ink' : 'sub', onSelect: () => editShortcut(env, view, 'toHome') })
 
   K.space(table)
-  K.header(table, 'API 키', '교통 실시간 정보용 · Phase 2에서 추가돼요')
-  K.line(table, '지금은 키 없이 날씨·근무·생활 정보가 동작해요', { small: true })
+  renderTransitSettings(table, env, view)
 
   K.space(table)
   K.header(table, '데이터 초기화')
   K.action(table, '설정 초기화', () => resetData(env, view, 'settings'), { destructive: true })
   K.action(table, '출퇴근 기록 초기화', () => resetData(env, view, 'state'), { destructive: true })
-  K.action(table, '날씨 임시 저장 지우기', () => resetData(env, view, 'weather'), { destructive: true })
+  K.action(table, '임시 저장 지우기 (날씨·공휴일·공지)', () => resetData(env, view, 'weather'), { destructive: true })
+  K.action(table, 'API 키 모두 삭제', () => resetData(env, view, 'keys'), { destructive: true })
 
   K.space(table)
   const c = env.ctx
@@ -169,7 +184,8 @@ function renderSettings (table, env, view) {
   if (c.update && c.update.lastCheckError) K.line(table, '확인 오류: ' + c.update.lastCheckError, { small: true, height: 52 })
   K.kv(table, '로더 · 불러오기', `v${c.loader.version} · ${c.loadMethod}`)
   K.line(table, '날씨·미세먼지: Open-Meteo (CC BY 4.0)', { small: true })
-  K.line(table, '공휴일: 한국천문연구원 달력자료 (2026~2028)', { small: true })
+  K.line(table, '공휴일: 한국천문연구원 (기본 2026~2028 + 특일정보 API)', { small: true })
+  K.line(table, '교통: 카카오맵 · 서울시 · 경기도 · 서울교통공사', { small: true })
 }
 
-module.exports = { renderSettings, savePlaceFromText }
+module.exports = { renderSettings, savePlaceFromText, savePlacePoint }

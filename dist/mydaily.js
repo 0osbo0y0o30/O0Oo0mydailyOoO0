@@ -1,4 +1,4 @@
-// My Daily 0.1.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.2.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "briefing": function (module, exports, require) {
@@ -11,12 +11,40 @@ const W = require('./weather')
 const { scheduleMinutes } = require('./config')
 const { EVENT_LABELS, nextEvent } = require('./state')
 const { isYearCovered } = require('./holidays')
+const P = require('./transit/plan')
 
 const AT_WORK_MODES = ['morningWork', 'lunch', 'afternoonWork', 'offPrep', 'overtime']
 const TOMORROW_MODES = ['evening', 'offEvening']
 
 function travelLabel (est) {
   return est.source === 'personal' ? `개인 통계 추정 · 최근 ${est.count}회` : `설정값 추정 · ${est.minutes}분`
+}
+
+/** 출근길 판단의 근거 문구 */
+function tripLabel (trip, fallback) {
+  if (!trip) return travelLabel(fallback)
+  if (trip.eta.source === 'realtime') return `실시간 대기 반영 · ${trip.travelMin}분`
+  if (trip.eta.source === 'kakao') return `카카오 경로 ${trip.route.totalMin}분 · 실시간 미반영`
+  return travelLabel(fallback)
+}
+
+/** 권장 출발의 근거 문구 */
+function leaveLabel (trip, fallback) {
+  if (trip && trip.recommendedSource === 'kakao') return `카카오 경로 ${trip.route.totalMin}분 기준`
+  return travelLabel(fallback)
+}
+
+/** 탈 차 한 줄: "5530 타려면" + 출발까지 남은 시간 */
+function boardLine (trip, nowMs) {
+  const b = trip && trip.board
+  if (!b || b.leaveByMs < nowMs - 60000) return null
+  return {
+    label: `${b.route} 타려면`,
+    timer: b.leaveByMs,
+    value: T.formatTime(new Date(b.leaveByMs)) + ' 출발',
+    note: `${b.stop} ${T.formatTime(new Date(b.atMs))} 도착 · ${b.kind === 'estimated' ? '실시간 추정' : '실시간'}${b.last ? ' · 막차' : ''}`,
+    kind: 'board'
+  }
 }
 
 /** 우산을 볼 바깥 시간대 */
@@ -51,14 +79,14 @@ function focusLines (x, wx) {
         L.push({ label: '업무 시작까지', timer: ms(x.sched.start), value: T.hm(x.sched.start) })
         L.push({ label: '오늘', value: x.resolved.status === 'trip' ? '출장' : '재택 근무' })
       } else {
-        L.push({ label: `권장 출발 ${T.hm(x.late.recommendedLeave)}`, timer: ms(x.late.recommendedLeave), value: T.hm(x.late.recommendedLeave), note: travelLabel(x.go) })
-        L.push({ label: '지각 위험', value: x.late.risk.label, tone: x.late.risk.tone, symbol: x.late.risk.symbol, note: '지금 출발 기준 · 추정' })
+        L.push({ label: `권장 출발 ${T.hm(x.late.recommendedLeave)}`, timer: ms(x.late.recommendedLeave), value: T.hm(x.late.recommendedLeave), note: leaveLabel(x.trip, x.go) })
+        L.push({ label: '지각 위험', value: x.late.risk.label, tone: x.late.risk.tone, symbol: x.late.risk.symbol, note: '지금 출발 시 ' + T.hm(x.late.estArrive) + ' 도착 · ' + tripLabel(x.trip, x.go) })
       }
       break
     case 'commute':
-      if (x.late && x.late.departed) L.push({ label: '도착 예상', value: T.hm(x.late.estArrive), note: travelLabel(x.go) })
-      else if (x.late) L.push({ label: `권장 출발 ${T.hm(x.late.recommendedLeave)}`, timer: ms(x.late.recommendedLeave), value: T.hm(x.late.recommendedLeave), note: travelLabel(x.go) })
-      if (x.late) L.push({ label: '지각 위험', value: x.late.risk.label, tone: x.late.risk.tone, symbol: x.late.risk.symbol, note: x.late.departed ? '출발 기록 기준 · 추정' : '지금 출발 기준 · 추정' })
+      if (x.late && x.late.departed) L.push({ label: '도착 예상', value: T.hm(x.late.estArrive), note: tripLabel(x.trip, x.go) })
+      else if (x.late) L.push({ label: `권장 출발 ${T.hm(x.late.recommendedLeave)}`, timer: ms(x.late.recommendedLeave), value: T.hm(x.late.recommendedLeave), note: leaveLabel(x.trip, x.go) })
+      if (x.late) L.push({ label: '지각 위험', value: x.late.risk.label, tone: x.late.risk.tone, symbol: x.late.risk.symbol, note: (x.late.departed ? '출발 기록 기준 · ' : '지금 출발 기준 · ') + tripLabel(x.trip, x.go) })
       break
     case 'morningWork':
     case 'afternoonWork':
@@ -71,16 +99,18 @@ function focusLines (x, wx) {
       break
     case 'offPrep':
       L.push({ label: '퇴근까지', timer: ms(x.sched.normalEnd), value: T.hm(x.sched.normalEnd) })
-      if (x.homeEta) L.push({ label: '정시 퇴근 시 귀가', value: T.hm(x.homeEta.onTime), note: travelLabel(x.back) })
+      if (x.homeEta) L.push({ label: '정시 퇴근 시 귀가', value: T.hm(x.homeEta.onTime), note: x.trip && x.trip.route ? `카카오 경로 ${x.trip.route.totalMin}분 기준` : travelLabel(x.back) })
       else L.push({ label: '오늘 근무', value: `${x.progress.pct}%`, progress: x.progress.pct })
       break
     case 'overtime':
       L.push({ label: '야근 종료 예정', timer: ms(x.sched.end), value: T.hm(x.sched.end) })
-      L.push({ label: '추가 근무', value: T.durationText(x.progress.overtimeMin) })
+      if (x.trip && x.trip.lastInfo.length) L.push({ label: '막차', value: x.trip.lastInfo[0].text.replace(/ 막차 /, ' '), note: x.trip.lastInfo[0].kind === 'timetable' ? '시간표 기준' : '실시간' })
+      else if (x.homeEta) L.push({ label: '지금 출발 시 귀가', value: T.hm(x.homeEta.leaveNow), note: tripLabel(x.trip, x.back) })
+      else L.push({ label: '추가 근무', value: T.durationText(x.progress.overtimeMin) })
       break
     case 'goHome': {
-      const eta = x.homeEta ? (x.homeEta.recorded != null ? x.homeEta.recorded : Math.max(x.homeEta.leaveNow, x.homeEta.onTime)) : null
-      if (eta != null) L.push({ label: x.homeEta.recorded != null ? '귀가 예상' : '지금 출발 시 귀가', value: T.hm(eta), note: travelLabel(x.back) })
+      const eta = x.homeEta ? (x.homeEta.recorded != null ? x.homeEta.recorded : Math.max(x.homeEta.leaveNow, x.trip ? x.homeEta.leaveNow : x.homeEta.onTime)) : null
+      if (eta != null) L.push({ label: x.homeEta.recorded != null ? '귀가 예상' : '지금 출발 시 귀가', value: T.hm(eta), note: tripLabel(x.trip, x.back) })
       L.push({ label: '내일 아침 7:30', value: wx && wx.tomorrowMorning != null ? Math.round(wx.tomorrowMorning) + '°' : '–' })
       break
     }
@@ -100,7 +130,51 @@ function focusLines (x, wx) {
       L.push({ label: '다음 출근', value: T.formatDateKey(x.nextWorkKey) })
     }
   }
+  const bl = boardLine(x.trip, x.nowMs)
+  if (bl && ['prep', 'commute', 'offPrep', 'overtime', 'goHome'].includes(x.mode) && !(x.late && x.late.departed) && !(x.homeEta && x.homeEta.recorded != null)) L.push(bl)
   return L
+}
+
+/** 교통 계산 결과를 오늘 판단(x)에 반영: 지각 위험·귀가 예상을 실시간/경로 기준으로 */
+function applyTrip (x, transit, nowMs, base) {
+  const dir = transit.dir
+  const fallback = dir === 'toWork' ? x.go : x.back
+  const trip = P.planTrip({
+    dir,
+    nowMs,
+    originAtMs: transit.originAtMs,
+    route: transit.route,
+    routeError: transit.routeError,
+    stops: transit.stops,
+    fallback,
+    baselineMin: fallback.source === 'personal' ? fallback.minutes : null,
+    startMs: T.msAtSeoul(x.todayKey, x.sched.start),
+    targetMs: dir === 'toWork' ? T.msAtSeoul(x.todayKey, x.sched.start - base.marginMin) : null,
+    notices: transit.notices
+  })
+  trip.fetchedAt = transit.fetchedAt
+  trip.keys = transit.keys
+  trip.usage = transit.usage
+  trip.noticeError = transit.noticeError
+  const dayStart = T.msAtSeoul(x.todayKey, 0)
+  const minOf = msv => (msv - dayStart) / 60000
+  if (dir === 'toWork' && x.late) {
+    const estArrive = Math.round(minOf(trip.eta.ms))
+    const slack = x.sched.start - estArrive
+    x.late = {
+      ...x.late,
+      recommendedLeave: Math.round(minOf(trip.recommendedLeaveMs)),
+      estArrive,
+      slack,
+      risk: S.RISK.find(r => slack >= r.min)
+    }
+  }
+  if (dir === 'toHome' && x.homeEta) {
+    const eta = Math.round(minOf(trip.eta.ms))
+    const routeMin = trip.route ? trip.route.totalMin : x.back.minutes
+    x.homeEta = { ...x.homeEta, onTime: x.sched.end + routeMin, leaveNow: eta, recorded: x.homeEta.recorded != null ? eta : null }
+  }
+  return trip
 }
 
 /** 지도 길찾기: 단축어 이름이 있으면 단축어, 아니면 카카오맵 대중교통 링크(키 불필요) */
@@ -128,10 +202,12 @@ function routeLink (settings, toWork) {
  * @param {object|null} p.place { name, source:'gps'|'home'|'work'|'default' }
  * @param {object} [p.extraHolidays]
  */
-function buildBriefing ({ now, settings, state, weather, place, extraHolidays }) {
+function buildBriefing ({ now, settings, state, weather, place, extraHolidays, transit }) {
   const base = scheduleMinutes(settings.schedule)
   const x = S.today({ now, state, base, extraHolidays })
   const nowMs = now.getTime()
+  x.nowMs = nowMs
+  x.trip = transit && transit.dir ? applyTrip(x, transit, nowMs, base) : null
   const out = {
     dateText: T.formatKoreanDate(now),
     timeText: T.formatTime(now),
@@ -139,6 +215,7 @@ function buildBriefing ({ now, settings, state, weather, place, extraHolidays })
     placeName: place ? place.name : '위치 없음',
     placeSource: place ? place.source : 'none',
     weather: null,
+    extraHolidays: extraHolidays || null,
     alerts: [],
     next: null,
     route: null
@@ -211,7 +288,16 @@ function buildBriefing ({ now, settings, state, weather, place, extraHolidays })
   // 지각 위험 특이사항 (추정)
   if (x.late && ['prep', 'commute'].includes(x.mode) && ['caution', 'urgent', 'late'].includes(x.late.risk.key)) {
     const pr = { late: 95, urgent: 88, caution: 65 }[x.late.risk.key]
-    out.alerts.push({ text: x.late.risk.label, symbol: x.late.risk.symbol, tone: x.late.risk.tone, source: travelLabel(x.go), priority: pr })
+    out.alerts.push({ text: x.late.risk.label, symbol: x.late.risk.symbol, tone: x.late.risk.tone, source: x.trip ? (x.trip.eta.source === 'realtime' ? '자체 추정 · 실시간' : '자체 추정 · ' + tripLabel(x.trip, x.go).split(' · ')[0]) : travelLabel(x.go), priority: pr })
+  }
+  // 교통: 공식 공지 > 평소보다 느림 (자체 추정)
+  if (x.trip) {
+    for (const n of x.trip.notices.slice(0, 1)) {
+      out.alerts.push({ text: n.title.slice(0, 24), symbol: 'exclamationmark.bubble', tone: 'danger', source: '공식 공지 · 서울교통공사', priority: 92 })
+    }
+    if (x.trip.slower) {
+      out.alerts.push({ text: `평소보다 ${x.trip.delayMin}분 더 걸려요`, symbol: 'tortoise', tone: 'caution', source: '자체 추정 · 실시간' + (x.trip.alternatives.length ? ' · 대체 경로 있음' : ''), priority: 82 })
+    }
   }
   if (!isYearCovered(Number(x.todayKey.slice(0, 4)), extraHolidays)) {
     out.alerts.push({ text: '올해 공휴일 정보 없음', symbol: 'calendar.badge.exclamationmark', tone: 'caution', source: '앱 정보', priority: 40 })
@@ -224,7 +310,7 @@ function buildBriefing ({ now, settings, state, weather, place, extraHolidays })
   return out
 }
 
-module.exports = { buildBriefing, routeLink, focusLines, outdoorWindows, travelLabel }
+module.exports = { buildBriefing, routeLink, focusLines, outdoorWindows, travelLabel, tripLabel, applyTrip }
 
   },
   "config": function (module, exports, require) {
@@ -253,8 +339,14 @@ const DEFAULT_SETTINGS = {
   places: { home: null, work: null },
   // 지도 길찾기 연결: 단축어 이름이 있으면 그 단축어를, 없으면 카카오맵 링크를 연다
   routeShortcuts: { toWork: '', toHome: '' },
-  useCurrentLocation: true
+  useCurrentLocation: true,
+  // 출근용·퇴근용 정류장·역 (각 최대 3개). 기기 로컬 파일에만 저장
+  //  버스:   { kind:'bus', provider:'seoul'|'gg', id, no, name, region, routes:['5530'], walkMin }
+  //  지하철: { kind:'subway', name, subwayId, lineName, updn, dirLabel, walkMin }
+  transit: { toWork: [], toHome: [] }
 }
+
+const MAX_STOPS = 3
 
 const SCHEDULE_TIME_KEYS = ['wake', 'leave', 'start', 'end', 'lunchStart', 'lunchEnd', 'bed', 'overtimeEnd']
 const SCHEDULE_LABELS = {
@@ -279,6 +371,23 @@ function validPlace (p) {
     Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180
 }
 
+const str = (v, n) => String(v == null ? '' : v).trim().slice(0, n)
+
+/** 정류장·역 설정 하나를 검증·정리. 이상하면 null */
+function cleanStop (s) {
+  if (!s || typeof s !== 'object') return null
+  const walk = Number(s.walkMin)
+  const walkMin = Number.isFinite(walk) && walk >= 0 && walk <= 60 ? Math.round(walk) : 5
+  if (s.kind === 'bus' && (s.provider === 'seoul' || s.provider === 'gg') && str(s.id, 20) && str(s.name, 40)) {
+    const routes = Array.isArray(s.routes) ? s.routes.map(r => str(r, 20)).filter(Boolean).slice(0, 10) : []
+    return { kind: 'bus', provider: s.provider, id: str(s.id, 20), no: str(s.no, 10), name: str(s.name, 40), region: str(s.region, 20), routes, walkMin }
+  }
+  if (s.kind === 'subway' && str(s.name, 30) && str(s.subwayId, 6)) {
+    return { kind: 'subway', name: str(s.name, 30), subwayId: str(s.subwayId, 6), lineName: str(s.lineName, 20), updn: str(s.updn, 4), dirLabel: str(s.dirLabel, 40), walkMin }
+  }
+  return null
+}
+
 /** 저장된 값(일부 손상 가능)을 기본값과 합친다. 이상한 값은 기본값으로. */
 function mergeSettings (saved) {
   const out = clone(DEFAULT_SETTINGS)
@@ -300,6 +409,10 @@ function mergeSettings (saved) {
     if (typeof r[k] === 'string') out.routeShortcuts[k] = r[k].trim().slice(0, 60)
   }
   if (typeof saved.useCurrentLocation === 'boolean') out.useCurrentLocation = saved.useCurrentLocation
+  const t = saved.transit || {}
+  for (const k of ['toWork', 'toHome']) {
+    if (Array.isArray(t[k])) out.transit[k] = t[k].map(cleanStop).filter(Boolean).slice(0, MAX_STOPS)
+  }
   return out
 }
 
@@ -338,7 +451,9 @@ module.exports = {
   mergeSettings,
   validateSchedule,
   scheduleMinutes,
-  validPlace
+  validPlace,
+  cleanStop,
+  MAX_STOPS
 }
 
   },
@@ -567,9 +682,44 @@ const HOLIDAYS = {
 
 const COVERED_YEARS = [2026, 2027, 2028]
 
-/** 'YYYY-MM-DD' → 공휴일 이름 또는 null. extra 는 API로 받은 추가 목록(같은 형식) */
+/** extra(API로 받은 목록)에 그 해가 들어 있는지 */
+function extraHasYear (extra, year) {
+  if (!extra) return false
+  const p = year + '-'
+  for (const k in extra) if (k.startsWith(p)) return true
+  return false
+}
+
+/**
+ * 'YYYY-MM-DD' → 공휴일 이름 또는 null.
+ * extra 는 특일정보 API로 받은 목록(같은 형식). 그 해 자료가 있으면 API 자료를 기준으로 한다
+ * (기본 목록은 공식 발표 전 자료라 바뀔 수 있음).
+ */
 function holidayName (dateKey, extra) {
-  return (extra && extra[dateKey]) || HOLIDAYS[dateKey] || null
+  if (extra && extraHasYear(extra, dateKey.slice(0, 4))) return extra[dateKey] || null
+  return HOLIDAYS[dateKey] || null
+}
+
+/** 특일정보 API getRestDeInfo 응답 → { 'YYYY-MM-DD': 이름 } (쉬는 날만) */
+function parseRestDe (j) {
+  const r = (j && (j.response || j)) || {}
+  const h = r.header || {}
+  if (h.resultCode != null && String(h.resultCode) !== '00') throw new Error(String(h.resultMsg || '공휴일 조회 실패'))
+  let items = r.body && r.body.items
+  items = items && items.item != null ? items.item : []
+  if (!Array.isArray(items)) items = [items]
+  const out = {}
+  for (const it of items) {
+    const d = String(it.locdate || '')
+    if (!/^\d{8}$/.test(d) || String(it.isHoliday || 'Y') !== 'Y') continue
+    out[d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6, 8)] = String(it.dateName || '공휴일').trim()
+  }
+  return out
+}
+
+function restDeUrl (key, year) {
+  const { qs } = require('./transit/common')
+  return 'https://apis.data.go.kr/B090041/openapi/service/SpcdeInfoService/getRestDeInfo?' + qs({ serviceKey: key, solYear: year, numOfRows: 100, _type: 'json' })
 }
 
 /** 기본 목록이 이 해를 포함하는지 (없으면 "공휴일 정보 없음" 안내용) */
@@ -582,15 +732,15 @@ function isYearCovered (year, extra) {
 function nextHoliday (fromKey, extra) {
   const all = { ...HOLIDAYS, ...(extra || {}) }
   const key = Object.keys(all).sort().find(k => {
-    if (k < fromKey) return false
+    if (k < fromKey || !holidayName(k, extra)) return false
     const [y, m, d] = k.split('-').map(Number)
     const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay()
     return wd !== 0 && wd !== 6
   })
-  return key ? { key, name: all[key] } : null
+  return key ? { key, name: holidayName(key, extra) } : null
 }
 
-module.exports = { HOLIDAYS, COVERED_YEARS, holidayName, isYearCovered, nextHoliday }
+module.exports = { HOLIDAYS, COVERED_YEARS, holidayName, isYearCovered, nextHoliday, parseRestDe, restDeUrl, extraHasYear }
 
   },
   "main": function (module, exports, require) {
@@ -618,6 +768,27 @@ const { savePlaceFromText } = require('./ui/settings')
 const K = require('./ui/kit')
 const St = require('./state')
 const { seoulDateKey, formatTime } = require('./time')
+const { loadTransit, loadHolidays } = require('./transit/fetch')
+const { transitNeed } = require('./transit/plan')
+const { today } = require('./schedule')
+const { scheduleMinutes } = require('./config')
+const Sec = require('./secrets')
+
+/**
+ * 교통 조회 출발·도착점. 출발 기록이 있고 현재 위치를 알면 현재 위치에서, 아니면 집(회사)에서.
+ * 경로를 집 기준으로 받았는데 이미 출발했다면 출발 시각부터 계산한다(originAtMs).
+ */
+function tripEnds (dir, settings, events, place, nowMs) {
+  const { home, work } = settings.places
+  const toWork = dir === 'toWork'
+  const leftAt = toWork ? events.leave : events.out
+  const gps = place && place.source === 'gps' ? place.point : null
+  const start = toWork ? home : work
+  const end = toWork ? work : home
+  const named = (p, n) => p ? { lat: p.lat, lon: p.lon, name: n } : null
+  if (leftAt && gps) return { from: named(gps, '현재 위치'), to: named(end, toWork ? '회사' : '집'), originAtMs: nowMs }
+  return { from: named(start, toWork ? '집' : '회사'), to: named(end, toWork ? '회사' : '집'), originAtMs: leftAt || nowMs }
+}
 
 function eventFromInput () {
   const q = args.queryParameters || {}
@@ -641,13 +812,30 @@ async function run (ctx) {
   const store = createStore(fm, ctx.storageDir)
   const inWidget = config.runsInWidget
 
-  async function load (force) {
+  /**
+   * @param {boolean} force 날씨 새로 조회
+   * @param {'toWork'|'toHome'|null} [dirWanted] 앱 교통 탭에서 고른 방향 (없으면 시간대로 자동)
+   */
+  async function load (force, dirWanted) {
     const now = new Date()
     const settings = store.loadSettings()
     const state = store.loadState()
-    const r = await loadWeather({ store, settings, inWidget, force, now })
-    const b = buildBriefing({ now, settings, state, weather: r.weather, place: r.place })
+    const [r, extraHolidays] = await Promise.all([
+      loadWeather({ store, settings, inWidget, force, now }),
+      loadHolidays({ store, now, allowFetch: !inWidget }).catch(() => null)
+    ])
+    let transit = null
+    const pre = today({ now, state, base: scheduleMinutes(settings.schedule), extraHolidays })
+    const dir = dirWanted || transitNeed(pre)
+    const configured = settings.transit.toWork.length + settings.transit.toHome.length > 0
+    if (dir && (configured || Sec.has('kakao'))) {
+      const ends = tripEnds(dir, settings, pre.events || {}, r.place, now.getTime())
+      transit = await loadTransit({ store, settings, dir, from: ends.from, to: ends.to, inWidget, now })
+      transit.originAtMs = ends.originAtMs
+    }
+    const b = buildBriefing({ now, settings, state, weather: r.weather, place: r.place, extraHolidays, transit })
     b.weatherError = r.error
+    b.transitDir = dir || null
     return { b, weatherError: r.error }
   }
 
@@ -712,7 +900,7 @@ async function run (ctx) {
   Script.setShortcutOutput(`${b.modeName} · ${b.weather ? b.weather.headline.text : '날씨 조회 불가'}`)
 }
 
-module.exports = { run }
+module.exports = { run, tripEnds }
 
   },
   "placeLink": function (module, exports, require) {
@@ -1027,6 +1215,85 @@ module.exports = {
 }
 
   },
+  "secrets": function (module, exports, require) {
+// API 키 보관 (Scriptable Keychain). 키는 이 아이폰의 암호화된 Keychain에만 저장한다.
+// 화면에는 "저장됨/없음"만 보이고 값은 절대 표시하지 않는다. 오류 문구는 redact() 를 거친다.
+// https://scriptable.app/docs/reference/keychain/
+
+const { redact } = require('./transit/common')
+
+const KEYS = {
+  kakao: {
+    id: 'mydaily.key.kakao',
+    label: '카카오 REST API 키',
+    use: '경로 소요시간 · 장소 이름 검색',
+    check: v => /^[0-9a-f]{32}$/i.test(v) ? null : '카카오 REST API 키는 보통 영문·숫자 32자예요. 다른 키(JavaScript 키 등)를 넣지 않았는지 확인해 주세요.'
+  },
+  seoulSubway: {
+    id: 'mydaily.key.seoulSubway',
+    label: '서울 실시간 지하철 인증키',
+    use: '지하철 실시간 도착 (서울시 안의 역)',
+    check: v => /^[0-9A-Za-z]{20,}$/.test(v) ? null : '서울 열린데이터광장 "실시간 지하철" 인증키는 영문·숫자로만 되어 있어요.'
+  },
+  dataGoKr: {
+    id: 'mydaily.key.dataGoKr',
+    label: '공공데이터포털 인증키',
+    use: '서울·경기 버스 실시간 · 공휴일 · 지하철 공지',
+    check: v => v.length >= 20 ? null : '공공데이터포털 "일반 인증키(Decoding)"를 그대로 붙여넣어 주세요.'
+  }
+}
+
+function kc () {
+  return typeof Keychain !== 'undefined' ? Keychain : null
+}
+
+function get (name) {
+  const k = kc()
+  const id = KEYS[name] && KEYS[name].id
+  if (!k || !id) return null
+  try {
+    if (!k.contains(id)) return null
+    const v = k.get(id)
+    return v ? String(v) : null
+  } catch (e) {
+    return null
+  }
+}
+
+function has (name) {
+  return !!get(name)
+}
+
+/** 저장. 앞뒤 공백·줄바꿈 제거. 형식이 의심스러우면 경고 문구를 돌려준다(저장은 함) */
+function set (name, value) {
+  const v = String(value || '').replace(/\s+/g, '')
+  if (!v) throw new Error('비어 있어요')
+  kc().set(KEYS[name].id, v)
+  return KEYS[name].check(v)
+}
+
+function remove (name) {
+  const k = kc()
+  if (k && k.contains(KEYS[name].id)) k.remove(KEYS[name].id)
+}
+
+function removeAll () {
+  for (const n of Object.keys(KEYS)) remove(n)
+}
+
+/** 저장된 모든 키 값 (오류 문구에서 지우기용) */
+function allValues () {
+  return Object.keys(KEYS).map(get).filter(Boolean)
+}
+
+/** 오류를 화면에 보여도 되는 문구로 */
+function safeMessage (e) {
+  return redact(String((e && e.message) || e || '알 수 없는 오류'), allValues()).slice(0, 140)
+}
+
+module.exports = { KEYS, get, has, set, remove, removeAll, allValues, safeMessage }
+
+  },
   "state": function (module, exports, require) {
 // 근무 상태·출퇴근 기록 (순수 모듈)
 //
@@ -1267,7 +1534,16 @@ module.exports = { updateStatusText }
 const { mergeSettings } = require('./config')
 const { normalizeState } = require('./state')
 
-const FILES = { settings: 'settings.json', state: 'state.json', weather: 'weather-cache.json' }
+// quota: 오늘 API 호출 횟수(숫자만) · holidays: 특일정보 API 공휴일 목록 · notices: 지하철 공지(10분 보관)
+// 카카오 경로 응답은 어떤 파일에도 저장하지 않는다.
+const FILES = {
+  settings: 'settings.json',
+  state: 'state.json',
+  weather: 'weather-cache.json',
+  quota: 'quota.json',
+  holidays: 'holidays.json',
+  notices: 'notice-cache.json'
+}
 
 function createStore (fm, dir) {
   const path = name => fm.joinPath(dir, name)
@@ -1293,7 +1569,14 @@ function createStore (fm, dir) {
     saveWeather: w => write(FILES.weather, w),
     resetSettings: () => remove(FILES.settings),
     resetState: () => remove(FILES.state),
-    resetWeather: () => remove(FILES.weather)
+    resetWeather: () => remove(FILES.weather),
+    loadQuota: () => read(FILES.quota),
+    saveQuota: q => write(FILES.quota, q),
+    loadHolidays: () => read(FILES.holidays),
+    saveHolidays: h => write(FILES.holidays, h),
+    loadNotices: () => read(FILES.notices),
+    saveNotices: n => write(FILES.notices, n),
+    resetCaches: () => { remove(FILES.weather); remove(FILES.notices); remove(FILES.holidays) }
   }
 }
 
@@ -1428,6 +1711,1164 @@ module.exports = {
 }
 
   },
+  "transit/bus": function (module, exports, require) {
+// 버스 정류장 검색·실시간 도착 (순수 모듈)
+// 서울: 공공데이터포털 "서울특별시_정류소정보조회" (getStationByName, getStationByUid) — resultType=json 지원
+//       https://www.data.go.kr/data/15000303/openapi.do
+// 경기: 공공데이터포털 "경기도_정류소 조회"·"경기도_버스도착정보 조회" v2 — format=json
+//       https://www.data.go.kr/data/15080666/openapi.do , https://www.data.go.kr/data/15080346/openapi.do
+
+const { asArray, qs, normRoute } = require('./common')
+
+const SEOUL = 'http://ws.bus.go.kr/api/rest/stationinfo'
+const GG_STATION = 'https://apis.data.go.kr/6410000/busstationservice/v2'
+const GG_ARRIVAL = 'https://apis.data.go.kr/6410000/busarrivalservice/v2'
+
+const seoulSearchUrl = (key, name) => SEOUL + '/getStationByName?' + qs({ serviceKey: key, stSrch: name, resultType: 'json' })
+const seoulArrivalUrl = (key, arsId) => SEOUL + '/getStationByUid?' + qs({ serviceKey: key, arsId, resultType: 'json' })
+const ggSearchUrl = (key, name) => GG_STATION + '/getBusStationListv2?' + qs({ serviceKey: key, keyword: name, format: 'json' })
+const ggRoutesUrl = (key, stationId) => GG_STATION + '/getBusStationViaRouteListv2?' + qs({ serviceKey: key, stationId, format: 'json' })
+const ggArrivalUrl = (key, stationId) => GG_ARRIVAL + '/getBusArrivalListv2?' + qs({ serviceKey: key, stationId, format: 'json' })
+
+const SEOUL_HEADER = {
+  0: null,
+  1: '시스템 오류',
+  2: '잘못된 요청',
+  3: '정류소를 찾을 수 없어요',
+  4: '결과가 없어요',
+  6: '실시간 정보를 읽을 수 없어요',
+  7: '결과가 없어요',
+  8: '운행이 끝났어요'
+}
+
+function seoulBody (j) {
+  const r = (j && (j.ServiceResult || j)) || {}
+  const h = r.msgHeader || {}
+  const code = Number(h.headerCd)
+  const items = asArray(r.msgBody && r.msgBody.itemList)
+  return { code, msg: h.headerMsg, items }
+}
+
+function ggBody (j, listKey) {
+  const r = (j && (j.response || j)) || {}
+  const h = r.msgHeader || {}
+  const code = Number(h.resultCode)
+  const items = asArray(r.msgBody && r.msgBody[listKey])
+  return { code, msg: h.resultMessage, items }
+}
+
+/** 서울 정류장 검색 결과 → [{ provider:'seoul', id:arsId, name, no, lat, lon, region }] */
+function parseSeoulStations (j) {
+  const b = seoulBody(j)
+  if (b.code && b.code !== 4 && b.code !== 7 && !b.items.length) throw new Error(SEOUL_HEADER[b.code] || String(b.msg || '서울 정류장 검색 실패'))
+  return b.items.map(it => ({
+    provider: 'seoul',
+    id: String(it.arsId || ''),
+    no: String(it.arsId || ''),
+    name: String(it.stNm || ''),
+    lat: Number(it.tmY),
+    lon: Number(it.tmX),
+    region: '서울'
+  })).filter(s => s.id && s.id !== '0' && s.name)
+}
+
+/** 경기 정류장 검색 결과 */
+function parseGgStations (j) {
+  const b = ggBody(j, 'busStationList')
+  if (b.code && b.code !== 4 && !b.items.length) throw new Error(String(b.msg || '경기 정류장 검색 실패'))
+  return b.items.map(it => ({
+    provider: 'gg',
+    id: String(it.stationId || ''),
+    no: it.mobileNo ? String(it.mobileNo).trim() : '',
+    name: String(it.stationName || ''),
+    lat: Number(it.y),
+    lon: Number(it.x),
+    region: String(it.regionName || '경기')
+  })).filter(s => s.id && s.name)
+}
+
+/** 경기 정류장 경유 노선 (설정 화면 노선 고르기) */
+function parseGgRoutes (j) {
+  const b = ggBody(j, 'busRouteList')
+  return b.items.map(it => ({ route: String(it.routeName == null ? '' : it.routeName), dest: String(it.routeDestName || '') })).filter(r => r.route)
+}
+
+/**
+ * 서울 도착 메시지 → { sec, stopsAway, status }
+ * 예: '2분후[2번째 전]', '3분12초후[1번째 전]', '곧 도착', '운행종료', '출발대기', '회차대기'
+ */
+function parseArrMsg (msg) {
+  const s = String(msg || '').trim()
+  if (!s) return { sec: null, stopsAway: null, status: 'none' }
+  if (/운행\s*종료/.test(s)) return { sec: null, stopsAway: null, status: 'end' }
+  if (/출발\s*대기|회차\s*대기|차고지/.test(s)) return { sec: null, stopsAway: null, status: 'wait' }
+  if (/곧\s*도착/.test(s)) return { sec: 30, stopsAway: 0, status: 'run' }
+  const m = /(?:(\d+)\s*분)?\s*(?:(\d+)\s*초)?\s*후/.exec(s)
+  const st = /\[(\d+)\s*번째/.exec(s)
+  if (m && (m[1] || m[2])) return { sec: Number(m[1] || 0) * 60 + Number(m[2] || 0), stopsAway: st ? Number(st[1]) : null, status: 'run' }
+  return { sec: null, stopsAway: st ? Number(st[1]) : null, status: 'unknown' }
+}
+
+/**
+ * 서울 정류장 도착 → [{ route, dest, buses:[{sec, stopsAway, last, full}], status, firstTm, lastTm, term }]
+ */
+function parseSeoulArrivals (j) {
+  const b = seoulBody(j)
+  if (b.code && !b.items.length) throw new Error(SEOUL_HEADER[b.code] || String(b.msg || '서울 버스 도착 정보 실패'))
+  return b.items.map(it => {
+    const buses = []
+    let status = 'run'
+    for (const n of [1, 2]) {
+      const a = parseArrMsg(it['arrmsg' + n])
+      if (n === 1 && a.status !== 'run' && a.status !== 'unknown') status = a.status
+      let sec = a.sec
+      if (sec == null && a.status !== 'end' && a.status !== 'wait' && Number(it['traTime' + n]) > 0) sec = Number(it['traTime' + n])
+      if (sec != null) buses.push({ sec, stopsAway: a.stopsAway, last: String(it['isLast' + n]) === '1', full: String(it['isFullFlag' + n]) === '1' })
+    }
+    return {
+      route: String(it.rtNm || it.busRouteAbrv || ''),
+      dest: String(it.adirection || ''),
+      buses,
+      status: buses.length ? 'run' : status === 'run' ? 'none' : status,
+      firstTm: hhmmOf(it.firstTm),
+      lastTm: hhmmOf(it.lastTm),
+      term: Number(it.term || it.Term) || null
+    }
+  }).filter(r => r.route)
+}
+
+/** 경기 정류장 도착 */
+function parseGgArrivals (j) {
+  const b = ggBody(j, 'busArrivalList')
+  if (b.code && b.code !== 4 && !b.items.length) throw new Error(String(b.msg || '경기 버스 도착 정보 실패'))
+  return b.items.map(it => {
+    const buses = []
+    for (const n of [1, 2]) {
+      const p = it['predictTime' + n]
+      if (p === '' || p == null || !Number.isFinite(Number(p))) continue
+      const seats = Number(it['remainSeatCnt' + n])
+      buses.push({ sec: Number(p) * 60, stopsAway: Number(it['locationNo' + n]) || null, last: false, seats: Number.isFinite(seats) && seats >= 0 ? seats : null })
+    }
+    const flag = String(it.flag || '')
+    return {
+      route: String(it.routeName == null ? '' : it.routeName),
+      dest: String(it.routeDestName || ''),
+      buses,
+      status: buses.length ? 'run' : flag === 'STOP' ? 'end' : flag === 'WAIT' ? 'wait' : 'none'
+    }
+  }).filter(r => r.route)
+}
+
+function hhmmOf (v) {
+  const s = String(v || '').replace(/\D/g, '')
+  if (s.length < 4) return null
+  return s.slice(0, 2) + ':' + s.slice(2, 4)
+}
+
+/** 설정한 노선만 (비어 있으면 전부) */
+function routesFor (arrivals, stop) {
+  const want = (stop.routes || []).map(normRoute)
+  if (!want.length) return arrivals
+  return arrivals.filter(a => want.includes(normRoute(a.route)))
+}
+
+module.exports = {
+  seoulSearchUrl,
+  seoulArrivalUrl,
+  ggSearchUrl,
+  ggRoutesUrl,
+  ggArrivalUrl,
+  parseSeoulStations,
+  parseGgStations,
+  parseGgRoutes,
+  parseArrMsg,
+  parseSeoulArrivals,
+  parseGgArrivals,
+  routesFor
+}
+
+  },
+  "transit/common": function (module, exports, require) {
+// 교통 모듈 공통 도구 (순수 모듈)
+
+/** 응답에서 한 건이면 객체, 여러 건이면 배열, 없으면 빈 값으로 오는 목록을 항상 배열로 */
+function asArray (v) {
+  if (v == null || v === '') return []
+  return Array.isArray(v) ? v : [v]
+}
+
+/** 이름 비교용: 공백·괄호 내용·점·'역' 꼬리 제거, 소문자 */
+function normName (s) {
+  return String(s || '')
+    .replace(/\(.*?\)/g, '')
+    .replace(/[\s.·,\-_/]/g, '')
+    .replace(/역$/, '')
+    .toLowerCase()
+}
+
+/** 두 이름이 같은 곳을 가리키는지 (한쪽이 다른 쪽을 포함, 2글자 이상) */
+function sameName (a, b) {
+  const x = normName(a)
+  const y = normName(b)
+  if (x.length < 2 || y.length < 2) return x === y && x.length > 0
+  return x === y || x.includes(y) || y.includes(x)
+}
+
+/** 노선 번호 비교용: 영숫자·한글만 */
+function normRoute (s) {
+  return String(s == null ? '' : s).replace(/[^0-9A-Za-z가-힣]/g, '').toLowerCase()
+}
+
+/** 공공 API 인증키: 이미 URL 인코딩된 키(Encoding 키)는 그대로, 아니면 인코딩 */
+function encodeKey (key) {
+  const k = String(key || '').trim()
+  return /%[0-9A-Fa-f]{2}/.test(k) ? k : encodeURIComponent(k)
+}
+
+function qs (params) {
+  return Object.entries(params)
+    .filter(([, v]) => v != null && v !== '')
+    .map(([k, v]) => k + '=' + (k === 'serviceKey' ? encodeKey(v) : encodeURIComponent(String(v))))
+    .join('&')
+}
+
+/** 두 좌표 사이 거리(m) */
+function distanceM (a, b) {
+  if (!a || !b) return null
+  const R = 6371000
+  const rad = d => (d * Math.PI) / 180
+  const dLat = rad(b.lat - a.lat)
+  const dLon = rad(b.lon - a.lon)
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2
+  return Math.round(2 * R * Math.asin(Math.sqrt(h)))
+}
+
+/**
+ * 오류 문구에서 비밀 값(키)을 지운다. 화면·로그에 키가 새지 않도록 모든 오류 메시지는 이 함수를 거친다.
+ * @param {string} text
+ * @param {string[]} secrets 지울 값들(키 원문)
+ */
+function redact (text, secrets) {
+  let s = String(text == null ? '' : text)
+  for (const v of secrets || []) {
+    if (!v || String(v).length < 6) continue
+    const raw = String(v)
+    for (const form of [raw, encodeURIComponent(raw), encodeKey(raw)]) s = s.split(form).join('••••')
+  }
+  s = s.replace(/(serviceKey=)[^&\s"'<]+/gi, '$1••••')
+  s = s.replace(/(KakaoAK\s+)\S+/gi, '$1••••')
+  s = s.replace(/(\/api\/subway\/)[^/]+/gi, '$1••••')
+  return s
+}
+
+/** 공공데이터포털 게이트웨이 오류(XML/JSON)를 한국어 한 줄로 */
+function publicApiError (text) {
+  const s = String(text || '')
+  const pick = re => { const m = re.exec(s); return m ? m[1].trim() : null }
+  const reason = pick(/<returnReasonCode>\s*(\d+)\s*<\/returnReasonCode>/) || pick(/"returnReasonCode"\s*:\s*"?(\d+)/)
+  const auth = pick(/<returnAuthMsg>([^<]+)<\/returnAuthMsg>/) || pick(/<errMsg>([^<]+)<\/errMsg>/)
+  const map = {
+    12: '서비스가 없거나 주소가 바뀌었어요',
+    20: '이 API의 활용신청이 필요해요 (공공데이터포털에서 "활용신청")',
+    22: '오늘 호출 한도를 넘었어요',
+    30: '등록되지 않은 인증키예요 (승인 직후라면 1시간쯤 기다려 주세요)',
+    31: '인증키 사용 기간이 끝났어요',
+    32: '등록되지 않은 IP예요'
+  }
+  if (reason && map[Number(reason)]) return map[Number(reason)]
+  if (/SERVICE_KEY_IS_NOT_REGISTERED/i.test(s)) return map[30]
+  if (/SERVICE_ACCESS_DENIED/i.test(s)) return map[20]
+  if (/LIMITED_NUMBER_OF_SERVICE_REQUESTS/i.test(s)) return map[22]
+  if (auth) return auth
+  return null
+}
+
+module.exports = { asArray, normName, sameName, normRoute, encodeKey, qs, distanceM, redact, publicApiError }
+
+  },
+  "transit/fetch": function (module, exports, require) {
+// 교통·공휴일 데이터 가져오기 (Scriptable 전역 사용: Request)
+//
+// - 키는 secrets.js(Keychain)에서만 읽는다. 오류 문구는 safeMessage()로 키를 지운다.
+// - 하루 호출 수를 세어 무료 한도 전에 멈춘다 (quota.js).
+// - 카카오 경로 응답은 메모리에서만 쓰고 저장하지 않는다.
+// - 위젯에서는 짧은 시간 제한, 여러 요청은 동시에.
+
+const Sec = require('../secrets')
+const K = require('./kakao')
+const Sub = require('./subway')
+const B = require('./bus')
+const N = require('./notice')
+const Q = require('./quota')
+const H = require('../holidays')
+const { publicApiError, distanceM } = require('./common')
+const { withTimeout } = require('../data')
+const { seoulDateKey, addDays } = require('../time')
+
+const NOTICE_MAX_AGE_MS = 10 * 60 * 1000
+
+/** 요청 하나. JSON이면 json, 아니면 text. 오류는 키가 지워진 한국어 문구 */
+async function http (url, { headers, timeoutS = 10 } = {}) {
+  const req = new Request(url)
+  req.timeoutInterval = timeoutS
+  if (headers) req.headers = headers
+  let text
+  try {
+    text = await withTimeout(req.loadString(), timeoutS + 1, '응답 시간 초과')
+  } catch (e) {
+    throw new Error(Sec.safeMessage(e).replace(/^Error:\s*/, '') || '네트워크 오류')
+  }
+  const status = req.response && req.response.statusCode
+  let json = null
+  try { json = JSON.parse(text) } catch (e) { /* XML 오류 응답 등 */ }
+  if (json && Number(json.code) === -10) throw new Error('카카오 무료 사용량을 다 썼어요 (내일 다시 가능)')
+  if (status === 401 || status === 403) {
+    const m = json && (json.message || json.msg) ? String(json.message || json.msg) : ''
+    if (/disabled|OPEN_MAP|not enabled|사용 설정/i.test(m)) throw new Error('카카오맵 사용 설정이 꺼져 있어요 (카카오디벨로퍼스 → 내 앱 → 카카오맵 → 상태 ON)')
+    throw new Error('인증 실패 (키를 확인해 주세요)' + (m ? ' · ' + m.slice(0, 60) : ''))
+  }
+  if (status === 429) throw new Error('호출 한도를 넘었어요')
+  if (!json) throw new Error(publicApiError(text) || ('응답 형식 오류' + (status ? ' (HTTP ' + status + ')' : '')))
+  if (status && status >= 400) {
+    const m = json.message || json.msg || json.errorType
+    throw new Error(m ? String(m).slice(0, 80) : 'HTTP ' + status)
+  }
+  return json
+}
+
+/** 호출 수 세기 + 한도 확인을 묶은 도우미 */
+function quotaGuard (store, now) {
+  const day = seoulDateKey(now)
+  let q = store.loadQuota()
+  let dirty = false
+  return {
+    take (api) {
+      if (!Q.canCall(q, api, day)) throw new Error(`${Q.NAMES[api]} 오늘 호출 한도에 가까워 멈췄어요`)
+      q = Q.count(q, api, day)
+      dirty = true
+    },
+    save () { if (dirty) store.saveQuota(q) },
+    usage: () => Q.usageText(q, day)
+  }
+}
+
+async function stopArrivals (stop, keys, guard, nowMs, timeoutS) {
+  const entry = { stop, ok: false, error: null, items: [], fetchedAt: null }
+  try {
+    if (stop.kind === 'subway') {
+      if (!keys.seoulSubway) throw new Error('서울 지하철 키 없음')
+      guard.take('subway')
+      const r = Sub.parseArrivals(await http(Sub.arrivalUrl(keys.seoulSubway, stop.name), { timeoutS }), Date.now())
+      if (!r.ok) throw new Error(r.error)
+      entry.items = r.trains
+    } else if (stop.provider === 'seoul') {
+      if (!keys.dataGoKr) throw new Error('공공데이터포털 키 없음')
+      guard.take('seoulBus')
+      entry.items = B.parseSeoulArrivals(await http(B.seoulArrivalUrl(keys.dataGoKr, stop.id), { timeoutS }))
+    } else {
+      if (!keys.dataGoKr) throw new Error('공공데이터포털 키 없음')
+      guard.take('ggBus')
+      entry.items = B.parseGgArrivals(await http(B.ggArrivalUrl(keys.dataGoKr, stop.id), { timeoutS }))
+    }
+    entry.ok = true
+    entry.fetchedAt = Date.now()
+  } catch (e) {
+    entry.error = Sec.safeMessage(e)
+  }
+  return entry
+}
+
+async function loadNotices (store, key, guard, now, timeoutS) {
+  const c = store.loadNotices()
+  if (c && now.getTime() - c.fetchedAt < NOTICE_MAX_AGE_MS && Array.isArray(c.list)) return { list: c.list, fetchedAt: c.fetchedAt }
+  const today = seoulDateKey(now).replace(/-/g, '')
+  const yest = addDays(seoulDateKey(now), -1).replace(/-/g, '')
+  guard.take('notice')
+  const list = N.parseNotices(await http(N.noticeUrl(key, yest, today), { timeoutS }))
+  store.saveNotices({ fetchedAt: now.getTime(), list })
+  return { list, fetchedAt: now.getTime() }
+}
+
+/**
+ * 한 방향(출근길·퇴근길) 교통 데이터.
+ * @param {object} p
+ * @param {'toWork'|'toHome'} p.dir
+ * @param {{lat,lon,name}|null} p.from 경로 출발점
+ * @param {{lat,lon,name}|null} p.to
+ * @returns {Promise<{dir, route, routeError, stops, notices, noticeError, fetchedAt, keys, usage}>}
+ */
+async function loadTransit ({ store, settings, dir, from, to, inWidget, now }) {
+  const timeoutS = inWidget ? 6 : 12
+  const keys = { kakao: Sec.get('kakao'), seoulSubway: Sec.get('seoulSubway'), dataGoKr: Sec.get('dataGoKr') }
+  const stops = (settings.transit && settings.transit[dir]) || []
+  const guard = quotaGuard(store, now)
+  const out = { dir, route: null, routeError: null, stops: [], notices: [], noticeError: null, fetchedAt: now.getTime(), keys: { kakao: !!keys.kakao, seoulSubway: !!keys.seoulSubway, dataGoKr: !!keys.dataGoKr } }
+
+  const routeJob = (async () => {
+    if (!keys.kakao) { out.routeError = '카카오 키 없음'; return }
+    if (!from || !to) { out.routeError = '집·회사 위치를 먼저 지정해 주세요'; return }
+    try {
+      guard.take('kakaoRoute')
+      out.route = K.parseRoute(await http(K.routeUrl(from, to), { headers: K.authHeader(keys.kakao), timeoutS }))
+      if (!out.route.ok) out.routeError = out.route.error
+    } catch (e) {
+      out.routeError = Sec.safeMessage(e)
+    }
+  })()
+  const stopJobs = stops.map(s => stopArrivals(s, keys, guard, now.getTime(), timeoutS))
+  const subwayLines = stops.filter(s => s.kind === 'subway').map(s => s.lineName).filter(Boolean)
+  const noticeJob = (async () => {
+    if (!keys.dataGoKr || !subwayLines.length) return
+    try {
+      const r = await loadNotices(store, keys.dataGoKr, guard, now, timeoutS)
+      out.notices = N.relevantNotices(r.list, subwayLines, now.getTime())
+    } catch (e) {
+      out.noticeError = Sec.safeMessage(e)
+    }
+  })()
+
+  const [, entries] = await Promise.all([routeJob, Promise.all(stopJobs), noticeJob])
+  out.stops = entries
+  guard.save()
+  out.usage = guard.usage()
+  return out
+}
+
+// ── 설정 화면용 검색 ──
+
+async function searchPlaces (store, query, near) {
+  const key = Sec.get('kakao')
+  if (!key) throw new Error('카카오 키를 먼저 넣어 주세요')
+  const guard = quotaGuard(store, new Date())
+  guard.take('kakaoSearch')
+  guard.save()
+  return K.parseSearch(await http(K.searchUrl(query, near), { headers: K.authHeader(key), timeoutS: 12 }))
+}
+
+/** 서울·경기 정류장 동시 검색 → 가까운 순 (near 가 있으면) */
+async function searchBusStops (store, name, near) {
+  const key = Sec.get('dataGoKr')
+  if (!key) throw new Error('공공데이터포털 키를 먼저 넣어 주세요')
+  const guard = quotaGuard(store, new Date())
+  const errors = []
+  const run = async (api, url, parse) => {
+    try {
+      guard.take(api)
+      return parse(await http(url, { timeoutS: 12 }))
+    } catch (e) {
+      errors.push((api === 'seoulBus' ? '서울: ' : '경기: ') + Sec.safeMessage(e))
+      return []
+    }
+  }
+  const [a, b] = await Promise.all([
+    run('seoulBus', B.seoulSearchUrl(key, name), B.parseSeoulStations),
+    run('ggBus', B.ggSearchUrl(key, name), B.parseGgStations)
+  ])
+  guard.save()
+  const all = [...a, ...b].map(s => ({ ...s, distance: near ? distanceM(near, s) : null }))
+  if (near) all.sort((x, y) => (x.distance == null ? 1e12 : x.distance) - (y.distance == null ? 1e12 : y.distance))
+  return { stops: all.slice(0, 20), errors }
+}
+
+/** 정류장을 지나는 노선 목록 (노선 고르기) */
+async function busRoutesAt (store, stop) {
+  const key = Sec.get('dataGoKr')
+  const guard = quotaGuard(store, new Date())
+  try {
+    if (stop.provider === 'seoul') {
+      guard.take('seoulBus')
+      return B.parseSeoulArrivals(await http(B.seoulArrivalUrl(key, stop.id), { timeoutS: 12 })).map(a => ({ route: a.route, dest: a.dest }))
+    }
+    guard.take('ggBus')
+    return B.parseGgRoutes(await http(B.ggRoutesUrl(key, stop.id), { timeoutS: 12 }))
+  } finally {
+    guard.save()
+  }
+}
+
+/** 지하철역의 노선·방향 목록 */
+async function subwayDirections (store, name) {
+  const key = Sec.get('seoulSubway')
+  if (!key) throw new Error('서울 지하철 키를 먼저 넣어 주세요')
+  const guard = quotaGuard(store, new Date())
+  guard.take('subway')
+  guard.save()
+  const r = Sub.parseArrivals(await http(Sub.arrivalUrl(key, name), { timeoutS: 12 }), Date.now())
+  if (!r.ok) return { ok: false, error: r.error, notCovered: !!r.notCovered, dirs: [] }
+  return { ok: true, dirs: Sub.directionsOf(r.trains), name: Sub.stationQueryName(name) }
+}
+
+/** 키 연결 테스트 → [{ label, ok, message }] */
+async function testKey (store, name) {
+  const key = Sec.get(name)
+  if (!key) return [{ label: '키', ok: false, message: '저장된 키가 없어요' }]
+  const guard = quotaGuard(store, new Date())
+  const results = []
+  const t = async (label, api, fn) => {
+    try {
+      guard.take(api)
+      results.push({ label, ok: true, message: await fn() })
+    } catch (e) {
+      results.push({ label, ok: false, message: Sec.safeMessage(e) })
+    }
+  }
+  if (name === 'kakao') {
+    await t('장소 검색', 'kakaoSearch', async () => `검색 결과 ${K.parseSearch(await http(K.searchUrl('서울역'), { headers: K.authHeader(key) })).length}건`)
+    await t('대중교통 경로', 'kakaoRoute', async () => {
+      const r = K.parseRoute(await http(K.routeUrl({ lat: 37.5547, lon: 126.9707, name: '서울역' }, { lat: 37.4979, lon: 127.0276, name: '강남역' }), { headers: K.authHeader(key) }))
+      if (!r.ok) throw new Error(r.error)
+      return `경로 ${r.routes.length}개 (예시: 서울역→강남역)`
+    })
+  } else if (name === 'seoulSubway') {
+    await t('실시간 지하철', 'subway', async () => {
+      const r = Sub.parseArrivals(await http(Sub.arrivalUrl(key, '서울')), Date.now())
+      if (!r.ok) throw new Error(r.error)
+      return `서울역 도착 정보 ${r.trains.length}건`
+    })
+  } else {
+    await t('서울 버스', 'seoulBus', async () => `정류장 ${B.parseSeoulStations(await http(B.seoulSearchUrl(key, '서울역'))).length}곳 검색됨`)
+    await t('경기 버스', 'ggBus', async () => `정류장 ${B.parseGgStations(await http(B.ggSearchUrl(key, '수원역'))).length}곳 검색됨`)
+    await t('공휴일(특일정보)', 'holiday', async () => `${new Date().getFullYear()}년 공휴일 ${Object.keys(H.parseRestDe(await http(H.restDeUrl(key, new Date().getFullYear())))).length}일`)
+    await t('지하철 공지(서울교통공사)', 'notice', async () => {
+      const d = seoulDateKey(new Date()).replace(/-/g, '')
+      return `오늘 공지 ${N.parseNotices(await http(N.noticeUrl(key, d, d))).length}건`
+    })
+  }
+  guard.save()
+  return results
+}
+
+/**
+ * 특일정보 API 공휴일 (올해·내년). 앱에서만 갱신, 30일마다. 위젯은 저장된 목록만 쓴다.
+ * @returns {object|null} { 'YYYY-MM-DD': 이름 }
+ */
+async function loadHolidays ({ store, now, allowFetch }) {
+  const c = store.loadHolidays() || { years: {} }
+  const year = Number(seoulDateKey(now).slice(0, 4))
+  const key = allowFetch ? Sec.get('dataGoKr') : null
+  if (key) {
+    const guard = quotaGuard(store, now)
+    let changed = false
+    for (const y of [year, year + 1]) {
+      const got = c.years[y]
+      if (got && now.getTime() - got.fetchedAt < 30 * 86400000) continue
+      try {
+        guard.take('holiday')
+        const items = H.parseRestDe(await http(H.restDeUrl(key, y), { timeoutS: 10 }))
+        // 0건이면 아직 발표 전 → 기본 목록 유지 (저장하지 않음)
+        if (Object.keys(items).length) { c.years[y] = { fetchedAt: now.getTime(), items }; changed = true }
+      } catch (e) { /* 다음에 다시 시도 */ }
+    }
+    guard.save()
+    if (changed) store.saveHolidays(c)
+  }
+  const merged = {}
+  for (const y of Object.keys(c.years || {})) Object.assign(merged, c.years[y].items || {})
+  return Object.keys(merged).length ? merged : null
+}
+
+module.exports = { http, loadTransit, searchPlaces, searchBusStops, busRoutesAt, subwayDirections, testKey, loadHolidays }
+
+  },
+  "transit/kakao": function (module, exports, require) {
+// 카카오 로컬(장소 검색)·대중교통 경로 (순수 모듈)
+// 문서: https://developers.kakao.com/docs/latest/ko/kakaomap/rest-api
+//
+// 정책: 대중교통 경로 응답(소요시간 포함)은 화면에 보일 때만 메모리에서 쓰고 파일에 저장하지 않는다.
+//       (카카오 답변: API가 준 소요시간 자체를 저장하는 것은 허용되지 않음 → docs/verification.md)
+
+const { asArray, sameName, normRoute, qs } = require('./common')
+
+const BASE = 'https://dapi.kakao.com'
+
+function authHeader (key) {
+  return { Authorization: 'KakaoAK ' + String(key || '').trim() }
+}
+
+/** 키워드 장소 검색. near 가 있으면 그 근처(20km)를 우선 */
+function searchUrl (query, near) {
+  const p = { query, size: 15 }
+  if (near) Object.assign(p, { x: near.lon, y: near.lat, radius: 20000, sort: 'accuracy' })
+  return BASE + '/v2/local/search/keyword.json?' + qs(p)
+}
+
+function parseSearch (j) {
+  return asArray(j && j.documents).map(d => ({
+    id: String(d.id || ''),
+    name: String(d.place_name || ''),
+    address: String(d.road_address_name || d.address_name || ''),
+    category: String(d.category_group_name || ''),
+    lat: Number(d.y),
+    lon: Number(d.x),
+    distance: d.distance ? Number(d.distance) : null
+  })).filter(p => p.name && Number.isFinite(p.lat) && Number.isFinite(p.lon))
+}
+
+/** 대중교통 경로. 출발시각 지정 파라미터는 없다 (지금 기준) */
+function routeUrl (from, to) {
+  return BASE + '/v2/routing/publictraffic?' + qs({
+    start_x: from.lon, start_y: from.lat, end_x: to.lon, end_y: to.lat,
+    s_name: from.name || '출발', e_name: to.name || '도착'
+  })
+}
+
+const STATUS_TEXT = {
+  STARTNODES_NULL: '출발지 근처에 정류장·역이 없어요',
+  ENDNODES_NULL: '도착지 근처에 정류장·역이 없어요',
+  EQUAL_POINTS: '출발지와 도착지가 같아요',
+  INVALID_REQUEST: '잘못된 요청이에요',
+  NO_RESULTS: '대중교통 경로가 없어요'
+}
+
+/**
+ * @returns {{ ok:boolean, error?:string, landingURL?:string, routes:Array }}
+ *  route: { type, totalMin, transfers, fare, steps:[{type, min, sec, stops, vehicles, guidance}], legs, summary }
+ */
+function parseRoute (j) {
+  if (!j || j.status !== 'OK') return { ok: false, error: STATUS_TEXT[j && j.status] || '경로를 받지 못했어요', routes: [] }
+  const routes = asArray(j.routes).map(r => {
+    const p = r.properties || {}
+    const steps = asArray(r.steps).map(s => {
+      const sp = s.properties || {}
+      const sec = Number(sp.time) || 0
+      return {
+        type: String(sp.type || ''),
+        sec,
+        min: Math.round(sec / 60),
+        distance: Number(sp.distance) || 0,
+        stops: asArray(sp.stops).map(x => String(x.name || '')).filter(Boolean),
+        vehicles: asArray(sp.vehicles).map(v => ({ name: String(v.name || ''), type: String(v.type || '') })).filter(v => v.name),
+        guidance: String(sp.guidance || '')
+      }
+    })
+    const legs = steps.filter(s => s.type === 'BUS' || s.type === 'SUBWAY')
+    return {
+      type: String(p.type || ''),
+      totalSec: Number(p.totalTime) || 0,
+      totalMin: Math.round((Number(p.totalTime) || 0) / 60),
+      transfers: Number(p.transfers) || 0,
+      fare: p.fare && Number.isFinite(Number(p.fare.value)) ? Number(p.fare.value) : null,
+      steps,
+      legs,
+      summary: legs.map(legName).join(' → ') || '도보'
+    }
+  }).filter(r => r.totalSec > 0)
+  return { ok: routes.length > 0, error: routes.length ? null : STATUS_TEXT.NO_RESULTS, landingURL: (j.properties && j.properties.landingURL) || null, routes }
+}
+
+/** 구간 이름: 버스 "5530", 여러 노선이면 "5530·3", 지하철 "4호선" */
+function legName (leg) {
+  const names = leg.vehicles.map(v => v.name)
+  if (leg.type === 'SUBWAY') return names[0] || '지하철'
+  if (!names.length) return '버스'
+  return names.slice(0, 2).join('·') + (names.length > 2 ? ' 외' : '')
+}
+
+/** 경로의 첫 탑승 구간 위치 */
+function firstLegIndex (route) {
+  return route.steps.findIndex(s => s.type === 'BUS' || s.type === 'SUBWAY')
+}
+
+/**
+ * 설정한 정류장·역과 경로의 첫 탑승 구간이 맞는지.
+ * 버스: 정류장 이름이 같고, 설정 노선(비어 있으면 전체) 중 하나가 그 구간 차량에 있음.
+ * 지하철: 역 이름이 같고, 노선 이름(예: 4호선)이 차량 이름에 포함.
+ * @returns {string[]|null} 맞으면 탈 수 있는 노선 이름들 (지하철은 [lineName])
+ */
+function matchStop (leg, stop) {
+  if (!leg || !stop || !leg.stops.length) return null
+  if (leg.type === 'BUS' && stop.kind === 'bus') {
+    if (!sameName(leg.stops[0], stop.name)) return null
+    const legRoutes = leg.vehicles.map(v => normRoute(v.name))
+    const wanted = (stop.routes && stop.routes.length ? stop.routes : leg.vehicles.map(v => v.name))
+    const hit = wanted.filter(r => legRoutes.includes(normRoute(r)))
+    return hit.length ? hit : null
+  }
+  if (leg.type === 'SUBWAY' && stop.kind === 'subway') {
+    if (!sameName(leg.stops[0], stop.name)) return null
+    const ln = normRoute(stop.lineName)
+    const ok = leg.vehicles.some(v => normRoute(v.name).includes(ln) || ln.includes(normRoute(v.name)))
+    return ok ? [stop.lineName] : null
+  }
+  return null
+}
+
+/**
+ * 주 경로·대체 경로 고르기.
+ * - 설정한 정류장·역에서 타는 경로 중 가장 빠른 것을 주 경로로 (없으면 전체 중 가장 빠른 것)
+ * - 대체 경로: 첫 탑승 구간이 주 경로와 다른 것 중 빠른 순 최대 2개
+ */
+function pickRoutes (routes, stops) {
+  const list = [...(routes || [])].sort((a, b) => a.totalSec - b.totalSec)
+  if (!list.length) return { primary: null, match: null, alternatives: [] }
+  let primary = null
+  let match = null
+  for (const r of list) {
+    const leg = r.steps[firstLegIndex(r)]
+    for (const s of stops || []) {
+      const hit = matchStop(leg, s)
+      if (hit) { primary = r; match = { stop: s, routes: hit }; break }
+    }
+    if (primary) break
+  }
+  if (!primary) primary = list[0]
+  const firstKey = r => { const l = r.steps[firstLegIndex(r)]; return l ? l.type + ':' + l.stops[0] + ':' + legName(l) : 'walk' }
+  const pk = firstKey(primary)
+  const seen = new Set([pk])
+  const alternatives = []
+  for (const r of list) {
+    if (r === primary) continue
+    const k = firstKey(r)
+    if (seen.has(k)) continue
+    seen.add(k)
+    alternatives.push(r)
+    if (alternatives.length >= 2) break
+  }
+  return { primary, match, alternatives }
+}
+
+module.exports = { authHeader, searchUrl, parseSearch, routeUrl, parseRoute, legName, firstLegIndex, matchStop, pickRoutes, STATUS_TEXT }
+
+  },
+  "transit/notice": function (module, exports, require) {
+// 서울교통공사 지하철 알림정보 (지연·사고·무정차 등 공식 공지) (순수 모듈)
+// 문서: https://www.data.go.kr/data/15144070/openapi.do  (공공데이터포털 인증키, 별도 활용신청 필요)
+// 서울교통공사 운영 구간(1~8호선 중심) 공지만 있다. 공지가 없다고 "정상 운행"으로 단정하지 않는다.
+
+const { asArray, qs } = require('./common')
+
+function noticeUrl (key, fromYmd, toYmd) {
+  return 'https://apis.data.go.kr/B553766/ntce/getNtceList?' + qs({
+    serviceKey: key, dataType: 'JSON', pageNo: 1, numOfRows: 50,
+    srchStartNoftOcrnYmd: fromYmd, srchEndNoftOcrnYmd: toYmd
+  })
+}
+
+/** 'YYYY-MM-DDThh:mm:ss' 또는 'YYYY-MM-DD hh:mm:ss' (한국 시각) → ms */
+function kstMs (s) {
+  const m = /^(\d{4})-?(\d{2})-?(\d{2})[ T]?(\d{2})?:?(\d{2})?:?(\d{2})?/.exec(String(s || ''))
+  if (!m) return null
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0) - 9, +(m[5] || 0), +(m[6] || 0))
+}
+
+function parseNotices (j) {
+  const r = (j && (j.response || j)) || {}
+  const h = r.header || {}
+  const code = String(h.resultCode == null ? '' : h.resultCode)
+  const items = asArray(r.body && r.body.items && (r.body.items.item || r.body.items))
+  if (code && code !== '00' && code !== '0' && !items.length) {
+    if (code === '03') return []
+    throw new Error(String(h.resultMsg || '공지 조회 실패'))
+  }
+  return items.map(it => ({
+    title: String(it.noftTtl || '').trim(),
+    body: String(it.noftCn || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+    lines: String(it.lineNmLst || '').split(',').map(s => s.trim()).filter(Boolean),
+    at: kstMs(it.noftOcrnDt),
+    from: kstMs(it.xcseSitnBgngDt),
+    to: kstMs(it.xcseSitnEndDt),
+    nonstop: String(it.nonstopYn || '') === 'Y',
+    kind: String(it.noftSeCd || '')
+  })).filter(n => n.title)
+}
+
+/**
+ * 지금 유효하고 내 노선에 해당하는 공지 (최신 순, 최대 3개)
+ * @param {string[]} lineNames 예: ['4호선', '2호선']
+ */
+function relevantNotices (list, lineNames, nowMs) {
+  const want = (lineNames || []).map(s => s.replace(/\s/g, ''))
+  return (list || [])
+    .filter(n => !n.to || n.to >= nowMs)
+    .filter(n => !n.from || n.from <= nowMs + 3 * 3600000)
+    .filter(n => !want.length || n.lines.some(l => want.some(w => l.replace(/\s/g, '').includes(w) || w.includes(l.replace(/\s/g, '')))))
+    .sort((a, b) => (b.at || 0) - (a.at || 0))
+    .slice(0, 3)
+}
+
+module.exports = { noticeUrl, parseNotices, relevantNotices, kstMs }
+
+  },
+  "transit/plan": function (module, exports, require) {
+// 출퇴근 교통 판단: 카카오 경로 + 실시간 도착을 합쳐 예상 도착·탈 차·지연을 계산 (순수 모듈)
+//
+// 데이터 종류를 항상 구분한다
+//   realtime  : 실시간 도착정보로 탈 차를 정하고, 카카오 경로의 탑승 이후 시간을 더함
+//   kakao     : 카카오 경로 소요시간만 (실시간 대기 미반영)
+//   personal  : 내가 기록한 출퇴근 시간의 통계 (키·네트워크가 없을 때)
+//   settings  : 설정한 편도 통근 시간 (키·네트워크·기록이 없을 때)
+
+const K = require('./kakao')
+const { routesFor } = require('./bus')
+const { trainsFor } = require('./subway')
+const { normRoute } = require('./common')
+
+const SOURCE_LABEL = {
+  realtime: '실시간 대기 반영',
+  kakao: '카카오 경로 · 실시간 미반영',
+  personal: '개인 통계 추정',
+  settings: '설정값 추정'
+}
+
+const TO_WORK_MODES = ['prep', 'commute']
+const TO_HOME_MODES = ['offPrep', 'overtime', 'goHome']
+
+/**
+ * 지금 교통 정보를 볼 방향. 필요 없으면 null.
+ * @param {object} x schedule.today() 결과
+ */
+function transitNeed (x) {
+  if (!x || !x.resolved || !x.resolved.workday || !x.sched || !x.sched.commute) return null
+  if (TO_WORK_MODES.includes(x.mode)) {
+    if (x.events && x.events.arrive) return null
+    // 너무 이른 새벽에는 조회하지 않는다 (권장 출발 90분 전부터)
+    if (x.mode === 'prep' && x.late && x.m < x.late.recommendedLeave - 90) return null
+    return 'toWork'
+  }
+  if (TO_HOME_MODES.includes(x.mode)) return x.events && x.events.home ? null : 'toHome'
+  return null
+}
+
+/** 한 정류장·역의 도착 정보를 화면용 줄로 */
+function stopView (entry) {
+  const { stop } = entry
+  const v = { name: stop.name, kind: stop.kind, walkMin: stop.walkMin, error: entry.error || null, rows: [], fetchedAt: entry.fetchedAt || null }
+  if (!entry.ok) return v
+  if (stop.kind === 'bus') {
+    for (const a of routesFor(entry.items, stop)) {
+      v.rows.push({
+        route: a.route,
+        dest: a.dest,
+        status: a.status,
+        times: a.buses.map(b => ({ sec: b.sec, stopsAway: b.stopsAway, kind: 'realtime', last: !!b.last, seats: b.seats == null ? null : b.seats })),
+        lastTm: a.lastTm || null
+      })
+    }
+  } else {
+    const trains = trainsFor(entry.items, stop)
+    const row = { route: stop.lineName || (trains[0] && trains[0].line) || '지하철', dest: stop.dirLabel || '', status: trains.length ? 'run' : 'none', times: [] }
+    for (const t of trains.slice(0, 3)) {
+      if (t.sec == null) continue
+      row.times.push({ sec: t.sec, kind: t.kind, last: t.last, dest: t.dest, express: t.express })
+    }
+    v.rows.push(row)
+  }
+  return v
+}
+
+/** 탈 수 있는 차 후보 (가까운 순): [{ atMs, route, kind, last }] */
+function boardingCandidates (entry, routeNames) {
+  if (!entry || !entry.ok) return []
+  const at = entry.fetchedAt || 0
+  const out = []
+  if (entry.stop.kind === 'bus') {
+    const wanted = new Set((routeNames || []).map(normRoute))
+    for (const a of routesFor(entry.items, entry.stop)) {
+      if (wanted.size && !wanted.has(normRoute(a.route))) continue
+      for (const b of a.buses) out.push({ atMs: at + b.sec * 1000, route: a.route, kind: 'realtime', last: !!b.last })
+    }
+  } else {
+    for (const t of trainsFor(entry.items, entry.stop)) {
+      if (t.sec != null) out.push({ atMs: at + t.sec * 1000, route: t.line, kind: t.kind, last: t.last, dest: t.dest })
+    }
+  }
+  return out.sort((a, b) => a.atMs - b.atMs)
+}
+
+const sumSec = steps => steps.reduce((s, x) => s + (x.sec || 0), 0)
+
+/**
+ * @param {object} p
+ * @param {'toWork'|'toHome'} p.dir
+ * @param {number} p.nowMs
+ * @param {number} [p.originAtMs] 출발(했거나 할) 시각. 출발 기록이 있고 경로를 집·회사 기준으로 받았으면 그 시각
+ * @param {object|null} p.route kakao.parseRoute 결과 (없으면 null)
+ * @param {string|null} [p.routeError]
+ * @param {Array} p.stops [{ stop, ok, error, items, fetchedAt }]
+ * @param {{minutes:number, source:'personal'|'settings', count?:number}} p.fallback
+ * @param {number|null} [p.baselineMin] 평소 소요(개인 통계가 있을 때만)
+ * @param {number|null} [p.startMs] 업무 시작 (출근길만)
+ * @param {number|null} [p.targetMs] 목표 도착 = 업무 시작 − 여유 (출근길만)
+ * @param {Array} [p.notices] notice.relevantNotices 결과
+ */
+function planTrip (p) {
+  const now = p.nowMs
+  const origin = p.originAtMs != null ? p.originAtMs : now
+  const configured = (p.stops || []).map(e => e.stop)
+  const out = {
+    dir: p.dir,
+    title: p.dir === 'toWork' ? '출근길' : '퇴근길',
+    route: null,
+    alternatives: [],
+    landingURL: null,
+    routeError: p.routeError || (p.route && !p.route.ok ? p.route.error : null),
+    eta: null,
+    board: null,
+    recommendedLeaveMs: null,
+    delayMin: null,
+    slower: false,
+    stops: (p.stops || []).map(stopView),
+    notices: p.notices || [],
+    lastInfo: []
+  }
+
+  let primary = null
+  let match = null
+  if (p.route && p.route.ok) {
+    const picked = K.pickRoutes(p.route.routes, configured)
+    primary = picked.primary
+    match = picked.match
+    out.landingURL = p.route.landingURL
+    out.route = {
+      summary: primary.summary,
+      totalMin: primary.totalMin,
+      transfers: primary.transfers,
+      fare: primary.fare,
+      steps: primary.steps.filter(s => s.type !== 'WALKING' || s.min >= 1).map(s => ({ type: s.type, min: s.min, text: s.type === 'WALKING' ? `걷기 ${s.min}분` : `${K.legName(s)} ${s.stops[0] || ''} → ${s.stops[s.stops.length - 1] || ''} · ${s.min}분` })),
+      usesMyStop: !!match
+    }
+    out.alternatives = picked.alternatives.map(r => ({ summary: r.summary, totalMin: r.totalMin, transfers: r.transfers }))
+  }
+
+  // 예상 도착
+  const startedEarlier = origin < now - 60000
+  if (primary) {
+    const idx = K.firstLegIndex(primary)
+    let done = false
+    if (match && idx >= 0 && !startedEarlier) {
+      const entry = (p.stops || []).find(e => e.stop === match.stop)
+      const walkSec = sumSec(primary.steps.slice(0, idx))
+      const rideSec = sumSec(primary.steps.slice(idx))
+      const reach = now + walkSec * 1000
+      const cand = boardingCandidates(entry, match.routes)
+      const c = cand.find(x => x.atMs >= reach - 30000)
+      if (c) {
+        out.eta = { ms: c.atMs + rideSec * 1000, source: 'realtime' }
+        out.board = { stop: match.stop.name, route: c.route, atMs: c.atMs, leaveByMs: c.atMs - walkSec * 1000, walkMin: Math.round(walkSec / 60), kind: c.kind, last: c.last }
+        done = true
+      }
+    }
+    if (!done) out.eta = { ms: origin + primary.totalSec * 1000, source: 'kakao' }
+  } else {
+    out.eta = { ms: origin + p.fallback.minutes * 60000, source: p.fallback.source }
+    // 경로가 없어도 첫 정류장의 다음 차는 알려 준다 (걸어가는 시간은 설정값)
+    const first = (p.stops || []).find(e => e.ok)
+    if (first && !startedEarlier) {
+      const walk = (Number(first.stop.walkMin) || 0) * 60000
+      const c = boardingCandidates(first, first.stop.routes).find(x => x.atMs >= now + walk - 30000)
+      if (c) out.board = { stop: first.stop.name, route: c.route, atMs: c.atMs, leaveByMs: c.atMs - walk, walkMin: Number(first.stop.walkMin) || 0, kind: c.kind, last: c.last }
+    }
+  }
+  out.eta.label = SOURCE_LABEL[out.eta.source]
+  out.travelMin = Math.round((out.eta.ms - origin) / 60000)
+
+  // 권장 출발 (출근길, 출발 전): 목표 도착 − 카카오 경로 소요 (없으면 통계·설정값)
+  if (p.dir === 'toWork' && p.targetMs != null) {
+    const mins = primary ? primary.totalMin : p.fallback.minutes
+    out.recommendedLeaveMs = p.targetMs - mins * 60000
+    out.recommendedSource = primary ? 'kakao' : p.fallback.source
+  }
+
+  // 평소보다 느려졌는지: 개인 통계(있으면) 또는 카카오 경로 소요 대비
+  const usual = p.baselineMin != null ? p.baselineMin : primary ? primary.totalMin : null
+  if (usual != null && out.eta.source !== 'settings' && out.eta.source !== 'personal') {
+    out.delayMin = out.travelMin - usual
+    out.slower = out.delayMin >= 10
+    out.usualMin = usual
+    out.usualSource = p.baselineMin != null ? 'personal' : 'kakao'
+  }
+
+  // 막차 정보: 실시간 '막차' 표시 + 서울 버스 시간표 막차 시각
+  for (const s of out.stops) {
+    for (const r of s.rows) {
+      if (r.times.some(t => t.last)) out.lastInfo.push({ text: `${r.route} 다음 차가 막차`, kind: 'realtime' })
+      else if (r.lastTm) out.lastInfo.push({ text: `${r.route} 막차 ${r.lastTm}`, kind: 'timetable' })
+    }
+  }
+  return out
+}
+
+/** 위젯 한 줄용 도착 문구: '4분 · 12분', '곧 도착', '운행 종료' */
+function timesText (row, max = 2) {
+  if (row.status === 'end') return '운행 종료'
+  if (row.status === 'wait') return '출발 대기'
+  if (!row.times.length) return '정보 없음'
+  return row.times.slice(0, max).map(t => {
+    const m = Math.floor(t.sec / 60)
+    const s = m <= 0 ? '곧 도착' : m + '분'
+    return (t.kind === 'estimated' ? '약 ' : '') + s + (t.last ? '(막차)' : '')
+  }).join(' · ')
+}
+
+module.exports = { transitNeed, planTrip, stopView, boardingCandidates, timesText, SOURCE_LABEL, TO_WORK_MODES, TO_HOME_MODES }
+
+  },
+  "transit/quota": function (module, exports, require) {
+// 하루 호출 횟수 관리 (순수 모듈). 무료 한도를 넘지 않도록 우리 쪽에서 먼저 멈춘다.
+// 저장하는 것은 "오늘 몇 번 불렀는지" 숫자뿐이다 (응답 내용은 저장하지 않음).
+
+// 공식 한도보다 낮게 잡는다 (docs/verification.md)
+const LIMITS = {
+  kakaoRoute: 800, // 카카오 대중교통 경로: 일 1,000건
+  kakaoSearch: 3000, // 카카오 키워드 검색: 일 100,000건
+  subway: 800, // 서울 실시간 지하철: 일 1,000건
+  seoulBus: 800, // 서울 정류소정보조회(개발계정): 일 1,000건
+  ggBus: 800, // 경기 버스도착·정류소(개발계정): 일 1,000건 기준으로 보수적으로
+  notice: 300, // 서울교통공사 알림정보
+  holiday: 50 // 특일정보
+}
+
+const NAMES = {
+  kakaoRoute: '카카오 경로',
+  kakaoSearch: '카카오 장소 검색',
+  subway: '서울 지하철 실시간',
+  seoulBus: '서울 버스',
+  ggBus: '경기 버스',
+  notice: '지하철 공지',
+  holiday: '공휴일'
+}
+
+function fresh (q, dateKey) {
+  return q && q.date === dateKey && q.counts ? q : { date: dateKey, counts: {} }
+}
+
+function canCall (q, api, dateKey) {
+  return (fresh(q, dateKey).counts[api] || 0) < (LIMITS[api] || 500)
+}
+
+/** 새 객체를 돌려준다 */
+function count (q, api, dateKey, n = 1) {
+  const f = fresh(q, dateKey)
+  return { date: dateKey, counts: { ...f.counts, [api]: (f.counts[api] || 0) + n } }
+}
+
+function usageText (q, dateKey) {
+  const f = fresh(q, dateKey)
+  const parts = Object.keys(LIMITS).filter(k => f.counts[k]).map(k => `${NAMES[k]} ${f.counts[k]}/${LIMITS[k]}`)
+  return parts.length ? parts.join(' · ') : '오늘 호출 없음'
+}
+
+module.exports = { LIMITS, NAMES, canCall, count, usageText }
+
+  },
+  "transit/subway": function (module, exports, require) {
+// 서울 열린데이터광장 실시간 지하철 도착정보 (순수 모듈)
+// 문서: https://data.seoul.go.kr/dataList/OA-12764/F/1/datasetView.do
+// - 서울시 밖 역 구간은 제공되지 않는다 (예: 광명, 서동탄, 춘천 등)
+// - recptnDt(정보 생성 시각)와 지금의 차이만큼 열차가 더 왔다고 보정해야 한다
+
+const { asArray, normRoute } = require('./common')
+
+const LINES = {
+  1001: '1호선', 1002: '2호선', 1003: '3호선', 1004: '4호선', 1005: '5호선', 1006: '6호선', 1007: '7호선', 1008: '8호선', 1009: '9호선',
+  1061: '중앙선', 1063: '경의중앙선', 1065: '공항철도', 1067: '경춘선', 1075: '수인분당선', 1077: '신분당선',
+  1081: '경강선', 1092: '우이신설선', 1093: '서해선', 1094: '신림선', 1032: 'GTX-A'
+}
+
+function lineName (subwayId) {
+  return LINES[Number(subwayId)] || (subwayId ? subwayId + '호선' : '지하철')
+}
+
+/** 역 이름 정리: 끝의 '역' 제거 (서울역은 '서울'), 괄호 제거 */
+function stationQueryName (name) {
+  let s = String(name || '').replace(/\(.*?\)/g, '').trim()
+  s = s.replace(/\s+/g, '')
+  if (s.length > 1 && s.endsWith('역')) s = s.slice(0, -1)
+  return s
+}
+
+function arrivalUrl (key, station) {
+  return 'http://swopenAPI.seoul.go.kr/api/subway/' + encodeURIComponent(String(key || '').trim()) +
+    '/json/realtimeStationArrival/0/30/' + encodeURIComponent(stationQueryName(station))
+}
+
+/** '2026-12-15 08:01:02' 또는 '2026-12-15 08:01:02.0' (한국 시각) → ms */
+function parseKstDateTime (s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(s || ''))
+  if (!m) return null
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 9, +m[5], +m[6])
+}
+
+/**
+ * 한 열차의 남은 시간(초)과 정보 종류.
+ * barvlDt(초)가 있으면 실시간, 없으면 도착 메시지·상태 코드로 추정.
+ */
+function etaOf (it, nowMs) {
+  const recMs = parseKstDateTime(it.recptnDt)
+  const lag = recMs ? Math.max(0, Math.round((nowMs - recMs) / 1000)) : 0
+  const code = String(it.arvlCd || '')
+  const msg = String(it.arvlMsg2 || '')
+  const b = Number(it.barvlDt)
+  if (code === '2') return { sec: null, kind: 'gone', lag } // 당역 출발 → 이미 떠남
+  if (code === '0' || code === '1') return { sec: 0, kind: 'realtime', lag }
+  if (Number.isFinite(b) && b > 0) return { sec: Math.max(0, b - lag), kind: 'realtime', lag }
+  const mm = /(\d+)\s*분\s*(?:(\d+)\s*초)?\s*후/.exec(msg)
+  if (mm) return { sec: Math.max(0, Number(mm[1]) * 60 + Number(mm[2] || 0) - lag), kind: 'realtime', lag }
+  const ss = /(\d+)\s*초\s*후/.exec(msg)
+  if (ss) return { sec: Math.max(0, Number(ss[1]) - lag), kind: 'realtime', lag }
+  // 전역 상태: 3 전역출발, 4 전역진입, 5 전역도착 → 대략 1.5~2.5분
+  const near = { 3: 90, 4: 150, 5: 120 }[code]
+  if (near != null) return { sec: Math.max(0, near - lag), kind: 'estimated', lag }
+  const st = /\[(\d+)\]\s*번째\s*전역/.exec(msg)
+  if (st) return { sec: Math.max(0, Number(st[1]) * 120 + 60 - lag), kind: 'estimated', lag }
+  return { sec: null, kind: 'unknown', lag }
+}
+
+/**
+ * @returns {{ ok:boolean, error?:string, notCovered?:boolean, trains:Array }}
+ *  train: { subwayId, line, updn, heading, dest, sec, kind, msg, last, express, recMs }
+ */
+function parseArrivals (j, nowMs) {
+  const err = (j && (j.errorMessage || j)) || {}
+  const list = asArray(j && j.realtimeArrivalList)
+  if (!list.length) {
+    const code = String(err.code || '')
+    if (code === 'INFO-200') return { ok: false, notCovered: true, error: '이 역은 실시간 정보가 없어요 (서울시 밖 역이거나 이름이 달라요)', trains: [] }
+    if (code === 'INFO-100') return { ok: false, error: '인증키가 올바르지 않아요', trains: [] }
+    if (/ERROR-33[67]|트래픽/.test(code + (err.message || ''))) return { ok: false, error: '오늘 호출 한도를 넘었어요', trains: [] }
+    return { ok: false, error: err.message ? String(err.message).slice(0, 60) : '도착 정보를 받지 못했어요', trains: [] }
+  }
+  const trains = list.map(it => {
+    const e = etaOf(it, nowMs)
+    return {
+      subwayId: String(it.subwayId || ''),
+      line: lineName(it.subwayId),
+      updn: String(it.updnLine || ''),
+      heading: String(it.trainLineNm || ''),
+      dest: String(it.bstatnNm || ''),
+      sec: e.sec,
+      kind: e.kind,
+      msg: String(it.arvlMsg2 || ''),
+      last: String(it.lstcarAt || '') === '1',
+      express: /급행|특급/.test(String(it.btrainSttus || '')),
+      recMs: parseKstDateTime(it.recptnDt)
+    }
+  }).filter(t => t.kind !== 'gone')
+  trains.sort((a, b) => (a.sec == null ? 1e9 : a.sec) - (b.sec == null ? 1e9 : b.sec))
+  return { ok: true, trains }
+}
+
+/** 이 역에서 고를 수 있는 노선·방향 목록 (설정 화면용) */
+function directionsOf (trains) {
+  const map = new Map()
+  for (const t of trains) {
+    const k = t.subwayId + '|' + t.updn
+    if (!map.has(k)) {
+      const toward = (/-\s*(.+?)방면/.exec(t.heading) || [])[1]
+      map.set(k, { subwayId: t.subwayId, line: t.line, updn: t.updn, label: `${t.line} ${t.updn}${toward ? ' · ' + toward + ' 방면' : t.dest ? ' · ' + t.dest + '행' : ''}` })
+    }
+  }
+  return [...map.values()]
+}
+
+/** 설정한 노선·방향의 열차만, 가까운 순 */
+function trainsFor (trains, stop) {
+  return trains.filter(t => (!stop.subwayId || normRoute(t.subwayId) === normRoute(stop.subwayId)) && (!stop.updn || t.updn === stop.updn))
+}
+
+module.exports = { LINES, lineName, stationQueryName, arrivalUrl, parseKstDateTime, etaOf, parseArrivals, directionsOf, trainsFor }
+
+  },
   "ui/app": function (module, exports, require) {
 // 앱 화면: 홈 / 날씨 / 근무 / 생활 / 설정 (Scriptable 전역 사용: UITable 등)
 
@@ -1438,17 +2879,18 @@ const { color } = require('./widget')
 const { nextHoliday } = require('../holidays')
 const { renderSettings } = require('./settings')
 const { UMBRELLA } = require('../weather')
+const { renderTransit } = require('./transit')
 
-const TABS = [['home', '홈'], ['weather', '날씨'], ['work', '근무'], ['life', '생활'], ['settings', '설정']]
+const TABS = [['home', '홈'], ['weather', '날씨'], ['transit', '교통'], ['work', '근무'], ['life', '생활'], ['settings', '설정']]
 
 function tabBar (table, tab, go) {
   const r = new UITableRow()
   r.height = 48
   for (const [key, label] of TABS) {
     const c = UITableCell.button(label)
-    c.widthWeight = 20
+    c.widthWeight = 16
     c.titleColor = color(key === tab ? 'accent' : 'sub')
-    c.titleFont = key === tab ? Font.boldSystemFont(16) : Font.systemFont(15)
+    c.titleFont = key === tab ? Font.boldSystemFont(15) : Font.systemFont(14)
     c.onTap = () => go(key)
     r.addCell(c)
   }
@@ -1537,7 +2979,7 @@ function renderWork (table, b, env) {
     K.line(table, '오늘은 쉬는 날이에요', { bold: true })
   }
   K.kv(table, '이번 주 진행률', `${b.week.pct}%`, { note: `남은 근무일 ${b.week.workdaysLeft}일 · 공휴일·연차·반차 반영` })
-  const nh = nextHoliday(b.todayKey)
+  const nh = nextHoliday(b.todayKey, b.extraHolidays)
   if (nh) {
     const days = Math.round((T.msAtSeoul(nh.key, 0) - T.msAtSeoul(b.todayKey, 0)) / 86400000)
     K.kv(table, '다음 공휴일', `${nh.name} · ${days === 0 ? '오늘' : 'D-' + days}`, { note: T.formatDateKey(nh.key) })
@@ -1584,14 +3026,23 @@ async function runApp (env, initialTab) {
   const table = new UITable()
   table.showSeparators = true
   let tab = TABS.some(t => t[0] === initialTab) ? initialTab : 'home'
+  let transitDir = null
   let data = await env.load(false)
 
   const view = {
     weatherError: null,
     async reload (force) {
-      data = await env.load(!!force)
+      data = await env.load(!!force, transitDir)
       render()
     },
+    /** 교통 탭에서 출근길·퇴근길 고르기 → 그 방향으로 다시 조회 */
+    async showTransit (dir) {
+      transitDir = dir
+      tab = 'transit'
+      data = await env.load(false, dir)
+      render()
+    },
+    go (key) { tab = key; render() },
     async record (type) {
       env.saveState(St.recordEvent(env.state(), data.b.todayKey, type, Date.now()))
       await view.reload(false)
@@ -1669,6 +3120,7 @@ async function runApp (env, initialTab) {
     try {
       if (tab === 'home') renderHome(table, data.b, view)
       else if (tab === 'weather') renderWeather(table, data.b, view)
+      else if (tab === 'transit') renderTransit(table, data.b, view)
       else if (tab === 'work') renderWork(table, data.b, view)
       else if (tab === 'life') renderLife(table, data.b, view)
       else renderSettings(table, env, view)
@@ -1825,6 +3277,8 @@ const K = require('./kit')
 const { SCHEDULE_TIME_KEYS, SCHEDULE_LABELS, validateSchedule } = require('../config')
 const { updateStatusText } = require('../status')
 const { formatKoreanDate, formatTime } = require('../time')
+const Sec = require('../secrets')
+const { renderTransitSettings, searchPlace } = require('./transit')
 
 const TIME_ORDER = ['wake', 'leave', 'start', 'lunchStart', 'lunchEnd', 'end', 'overtimeEnd', 'bed']
 
@@ -1853,15 +3307,22 @@ async function editSchedule (env, view, key) {
  * @returns {Promise<boolean>} 저장했는지
  */
 async function savePlaceFromText (env, which, text) {
-  const { resolvePlaceText, describePoint } = require('../data')
+  const { resolvePlaceText } = require('../data')
   const label = which === 'home' ? '집' : '회사'
   const p = await resolvePlaceText(text)
   if (!p) {
     await K.notice('좌표를 찾지 못했어요',
       '이 링크에는 위치 좌표가 없어요.\n\nApple 지도에서 장소 → 공유 → "복사"로 받은 링크가 가장 잘 돼요. ' +
-      '카카오맵·네이버 지도 장소 링크는 좌표가 빠져 있는 경우가 많아요(카카오 키를 넣는 Phase 2부터는 장소 이름 검색으로 지정할 수 있어요).')
+      '카카오맵·네이버 지도 장소 링크는 좌표가 빠져 있는 경우가 있어요. 카카오 키를 넣었다면 "이름으로 검색"을 써 보세요.')
     return false
   }
+  return savePlacePoint(env, which, p)
+}
+
+/** 좌표 하나를 확인 → 이름 → 저장 (링크·검색 공통) */
+async function savePlacePoint (env, which, p) {
+  const { describePoint } = require('../data')
+  const label = which === 'home' ? '집' : '회사'
   const lat = Math.round(p.lat * 1e5) / 1e5
   const lon = Math.round(p.lon * 1e5) / 1e5
   const where = await describePoint(lat, lon)
@@ -1887,6 +3348,7 @@ async function editPlace (env, view, which) {
   const s = env.settings()
   const cur = s.places[which]
   const opts = ['지도 앱 링크 붙여넣기', '지금 있는 곳으로 지정']
+  if (Sec.has('kakao')) opts.push('이름으로 검색 (카카오)')
   if (cur) opts.push('이름 바꾸기', '지우기')
   const i = await K.choose(label + ' 위치', opts,
     '지도 앱에 저장해 둔 ' + label + ' → 공유 → 복사 한 뒤 "링크 붙여넣기"를 고르세요. 지금 그곳에 있다면 "지금 있는 곳"도 돼요.')
@@ -1897,6 +3359,10 @@ async function editPlace (env, view, which) {
     const text = await K.ask(label + ' 링크', '복사한 지도 링크를 붙여넣으세요 (좌표 "37.5, 127.0" 도 돼요)', /https?:|\d+\.\d+/.test(clip) ? clip : '', '링크 또는 좌표')
     if (!text) return
     if (await savePlaceFromText(env, which, text)) await view.reload(true)
+    return
+  }
+  if (opts[i] === '이름으로 검색 (카카오)') {
+    if (await searchPlace(env, which, savePlacePoint)) await view.reload(true)
     return
   }
   if (i === 1) {
@@ -1940,11 +3406,12 @@ async function editShortcut (env, view, key) {
 }
 
 async function resetData (env, view, what) {
-  const names = { settings: '설정(근무시간·장소·단축어)', state: '출퇴근 기록과 근무 상태', weather: '날씨 임시 저장' }
+  const names = { settings: '설정(근무시간·장소·단축어·정류장)', state: '출퇴근 기록과 근무 상태', weather: '날씨·공휴일·공지 임시 저장', keys: '저장된 API 키 전부' }
   if (!(await K.confirm('초기화', names[what] + '을(를) 지울까요? 되돌릴 수 없어요.', '지우기', true))) return
   if (what === 'settings') env.store.resetSettings()
   if (what === 'state') env.store.resetState()
-  if (what === 'weather') env.store.resetWeather()
+  if (what === 'weather') env.store.resetCaches()
+  if (what === 'keys') Sec.removeAll()
   await view.reload(true)
 }
 
@@ -1970,14 +3437,14 @@ function renderSettings (table, env, view) {
   K.kv(table, '집 가는 길', s.routeShortcuts.toHome || '카카오맵', { tone: s.routeShortcuts.toHome ? 'ink' : 'sub', onSelect: () => editShortcut(env, view, 'toHome') })
 
   K.space(table)
-  K.header(table, 'API 키', '교통 실시간 정보용 · Phase 2에서 추가돼요')
-  K.line(table, '지금은 키 없이 날씨·근무·생활 정보가 동작해요', { small: true })
+  renderTransitSettings(table, env, view)
 
   K.space(table)
   K.header(table, '데이터 초기화')
   K.action(table, '설정 초기화', () => resetData(env, view, 'settings'), { destructive: true })
   K.action(table, '출퇴근 기록 초기화', () => resetData(env, view, 'state'), { destructive: true })
-  K.action(table, '날씨 임시 저장 지우기', () => resetData(env, view, 'weather'), { destructive: true })
+  K.action(table, '임시 저장 지우기 (날씨·공휴일·공지)', () => resetData(env, view, 'weather'), { destructive: true })
+  K.action(table, 'API 키 모두 삭제', () => resetData(env, view, 'keys'), { destructive: true })
 
   K.space(table)
   const c = env.ctx
@@ -1989,10 +3456,310 @@ function renderSettings (table, env, view) {
   if (c.update && c.update.lastCheckError) K.line(table, '확인 오류: ' + c.update.lastCheckError, { small: true, height: 52 })
   K.kv(table, '로더 · 불러오기', `v${c.loader.version} · ${c.loadMethod}`)
   K.line(table, '날씨·미세먼지: Open-Meteo (CC BY 4.0)', { small: true })
-  K.line(table, '공휴일: 한국천문연구원 달력자료 (2026~2028)', { small: true })
+  K.line(table, '공휴일: 한국천문연구원 (기본 2026~2028 + 특일정보 API)', { small: true })
+  K.line(table, '교통: 카카오맵 · 서울시 · 경기도 · 서울교통공사', { small: true })
 }
 
-module.exports = { renderSettings, savePlaceFromText }
+module.exports = { renderSettings, savePlaceFromText, savePlacePoint }
+
+  },
+  "ui/transit": function (module, exports, require) {
+// 앱 화면: 교통 탭 + 설정(API 키·정류장·역) (Scriptable 전역 사용: UITable, Alert, Safari)
+
+const K = require('./kit')
+const T = require('../time')
+const Sec = require('../secrets')
+const F = require('../transit/fetch')
+const { timesText, SOURCE_LABEL } = require('../transit/plan')
+const { cleanStop, MAX_STOPS } = require('../config')
+const { color } = require('./widget')
+
+const clock = msv => T.formatTime(new Date(msv))
+const DIR_LABEL = { toWork: '출근길', toHome: '퇴근길' }
+
+function docsUrl (env, file) {
+  const repo = (env.ctx && env.ctx.loader && env.ctx.loader.repo) || ''
+  return 'https://github.com/' + repo + '/blob/main/docs/' + file
+}
+
+function segment (table, view, current) {
+  const r = new UITableRow()
+  r.height = 44
+  for (const dir of ['toWork', 'toHome']) {
+    const c = UITableCell.button(DIR_LABEL[dir] + (dir === current ? ' (보는 중)' : ''))
+    c.widthWeight = 50
+    c.titleColor = color(dir === current ? 'accent' : 'sub')
+    c.titleFont = dir === current ? Font.boldSystemFont(15) : Font.systemFont(15)
+    c.onTap = () => view.showTransit(dir)
+    r.addCell(c)
+  }
+  table.addRow(r)
+}
+
+// ── 교통 탭 ──
+function renderTransit (table, b, view) {
+  const trip = b.trip
+  const dir = (trip && trip.dir) || b.transitDir
+  K.header(table, trip ? trip.title : '교통', trip ? `${clock(trip.fetchedAt)} 조회 · 경로는 카카오맵, 도착은 실시간` : '출근길·퇴근길을 골라 조회하세요')
+  segment(table, view, dir)
+  if (!trip) {
+    const anyKey = Sec.has('kakao') || Sec.has('seoulSubway') || Sec.has('dataGoKr')
+    K.line(table, anyKey ? '지금 시간대에는 자동 조회하지 않아요. 위에서 출근길·퇴근길을 눌러 조회하세요.' : 'API 키가 없어서 교통 정보를 받을 수 없어요.', { small: true, height: 56 })
+    if (!anyKey) K.action(table, '설정 → API 키 넣기', () => view.go('settings'))
+    return
+  }
+
+  // 요약
+  if (trip.dir === 'toWork' && b.late) {
+    K.kv(table, '지각 위험', b.late.risk.label, { tone: b.late.risk.tone, note: `지금 출발 시 ${T.hm(b.late.estArrive)} 도착 예상 · ${trip.eta.label}` })
+    K.kv(table, '권장 출발', T.hm(b.late.recommendedLeave), { note: trip.recommendedSource === 'kakao' ? `업무 시작 − 여유 − 카카오 경로 ${trip.route.totalMin}분` : SOURCE_LABEL[trip.recommendedSource] })
+  } else {
+    K.kv(table, trip.dir === 'toWork' ? '도착 예상' : '지금 출발 시 도착', clock(trip.eta.ms), { note: `${trip.travelMin}분 · ${trip.eta.label}` })
+    if (trip.dir === 'toHome' && b.homeEta) K.kv(table, '정시 퇴근 시 귀가', T.hm(b.homeEta.onTime))
+  }
+  if (trip.board) {
+    const left = Math.round((trip.board.leaveByMs - Date.now()) / 60000)
+    K.kv(table, `${trip.board.route} 타려면`, `${clock(trip.board.leaveByMs)} 출발` + (left > 0 ? ` (${left}분 남음)` : ' (지금)'), { note: `${trip.board.stop} ${clock(trip.board.atMs)} 도착 · 걸어서 ${trip.board.walkMin}분 · 실시간` })
+  }
+  if (trip.slower) K.line(table, `평소보다 ${trip.delayMin}분 더 걸려요`, { bold: true, tone: 'caution', sub: `평소 ${trip.usualMin}분 (${trip.usualSource === 'personal' ? '내 기록 통계' : '카카오 경로'}) · 자체 추정`, height: 52 })
+  for (const n of trip.notices) K.line(table, n.title, { bold: true, tone: 'danger', sub: '공식 공지 · 서울교통공사 · ' + (n.at ? clock(n.at) : ''), height: 52, onSelect: () => K.notice(n.title, n.body || '') })
+  if (trip.noticeError) K.line(table, '지하철 공지 조회 불가: ' + trip.noticeError, { small: true, height: 52 })
+
+  // 경로
+  K.space(table)
+  if (trip.route) {
+    const r = trip.route
+    K.header(table, '추천 경로 · ' + r.summary, `총 ${r.totalMin}분 · 환승 ${r.transfers}회${r.fare ? ' · ' + r.fare.toLocaleString() + '원' : ''} · 카카오맵 (실시간 아님)`)
+    if (!r.usesMyStop && trip.stops.length) K.line(table, '설정한 정류장·역을 지나는 경로가 없어 가장 빠른 경로를 보여줘요', { small: true, height: 52 })
+    for (const st of r.steps) K.line(table, st.text, { small: true })
+    for (const a of trip.alternatives) K.kv(table, '대체: ' + a.summary, a.totalMin + '분', { note: `환승 ${a.transfers}회 · 카카오맵`, tone: trip.slower ? 'ok' : 'ink' })
+  } else {
+    K.header(table, '경로', trip.routeError || '경로 정보 없음')
+    K.line(table, trip.routeError === '카카오 키 없음' ? '카카오 키를 넣으면 경로 소요시간을 계산해요' : `지금은 ${trip.eta.label}로 계산해요`, { small: true })
+  }
+  if (trip.landingURL) K.action(table, '카카오맵에서 경로 열기', () => Safari.open(trip.landingURL))
+  if (b.route && b.route.kind === 'shortcut') K.action(table, b.route.label + ' (단축어)', () => Safari.open(b.route.url))
+
+  // 실시간 도착
+  K.space(table)
+  K.header(table, '실시간 도착', '정류장·역은 설정 탭에서 바꿔요')
+  if (!trip.stops.length) K.line(table, '설정한 정류장·역이 없어요 (설정 → ' + DIR_LABEL[trip.dir] + ' 정류장·역)', { small: true, height: 52 })
+  for (const s of trip.stops) {
+    K.line(table, s.name, { bold: true, sub: (s.kind === 'subway' ? '지하철역' : '버스 정류장') + ` · 걸어서 ${s.walkMin}분` + (s.fetchedAt ? ` · ${clock(s.fetchedAt)} 실시간` : ''), height: 52 })
+    if (s.error) K.line(table, '조회 불가: ' + s.error, { small: true, tone: 'caution', height: 52 })
+    for (const row of s.rows) {
+      const away = row.times[0] && row.times[0].stopsAway ? `${row.times[0].stopsAway}번째 전` : null
+      const seats = row.times[0] && row.times[0].seats != null ? `빈자리 ${row.times[0].seats}` : null
+      K.kv(table, `${row.route}${row.dest ? ' · ' + row.dest : ''}`, timesText(row, 3), { tone: row.times.length ? 'ok' : 'sub', note: [away, seats, row.times.some(t => t.kind === 'estimated') ? '일부 추정' : null].filter(Boolean).join(' · ') || null })
+    }
+  }
+  for (const l of trip.lastInfo.slice(0, 4)) K.line(table, l.text, { small: true, sub: l.kind === 'timetable' ? '시간표 기준' : '실시간', height: 48 })
+
+  K.space(table)
+  K.action(table, '다시 조회', () => view.showTransit(trip.dir))
+  K.line(table, '오늘 호출: ' + (trip.usage || '–'), { small: true, height: 52 })
+  K.line(table, '경로: 카카오맵 · 버스: 서울시·경기도 · 지하철: 서울시 · 공지: 서울교통공사', { small: true, height: 52 })
+}
+
+// ── 설정: API 키 ──
+async function keyMenu (env, view, name) {
+  const info = Sec.KEYS[name]
+  const has = Sec.has(name)
+  const opts = [has ? '키 바꾸기' : '키 넣기']
+  if (has) opts.push('연결 테스트', '키 삭제')
+  opts.push('발급 방법 보기')
+  const i = await K.choose(info.label, opts, `쓰는 곳: ${info.use}\n키는 이 아이폰 Keychain에만 저장되고 화면에 표시하지 않아요.`)
+  if (i < 0) return
+  const pick = opts[i]
+  if (pick === '키 넣기' || pick === '키 바꾸기') {
+    const a = new Alert()
+    a.title = info.label
+    a.message = '복사한 키를 붙여넣으세요'
+    a.addSecureTextField('키', '')
+    a.addAction('저장')
+    a.addCancelAction('취소')
+    if ((await a.presentAlert()) === -1) return
+    const v = a.textFieldValue(0)
+    if (!v || !v.trim()) return
+    let warn
+    try { warn = Sec.set(name, v) } catch (e) { return K.notice('저장하지 못했어요', Sec.safeMessage(e)) }
+    if (warn) await K.notice('저장했어요 (확인 필요)', warn)
+    if (await K.confirm('연결 테스트', '지금 키가 동작하는지 확인할까요?', '테스트')) await runTest(env, name)
+  } else if (pick === '연결 테스트') {
+    await runTest(env, name)
+  } else if (pick === '키 삭제') {
+    if (!(await K.confirm('키 삭제', info.label + '를 지울까요?', '삭제', true))) return
+    Sec.remove(name)
+  } else {
+    Safari.open(docsUrl(env, 'setup-02-api-keys.md'))
+  }
+  await view.reload(false)
+}
+
+async function runTest (env, name) {
+  const results = await F.testKey(env.store, name)
+  const ok = results.every(r => r.ok)
+  await K.notice(ok ? '연결 성공' : '일부 실패', results.map(r => `${r.label}: ${r.ok ? '성공' : '실패'} · ${r.message}`).join('\n\n') +
+    (ok ? '' : '\n\n공공데이터포털은 API마다 따로 "활용신청"을 해야 하고, 승인 후 1시간쯤 지나야 동작할 수 있어요.'))
+}
+
+// ── 설정: 정류장·역 ──
+function stopDetail (s) {
+  if (s.kind === 'subway') return s.dirLabel || s.lineName
+  return s.routes.length ? s.routes.join(', ') : '모든 노선'
+}
+
+function startPlace (settings, dir) {
+  return dir === 'toWork' ? settings.places.home : settings.places.work
+}
+
+async function askWalk (title, current) {
+  const t = await K.ask(title, '출발지(집·회사)에서 이 정류장·역까지 걸어서 몇 분? (숫자)', String(current == null ? 5 : current), '예: 5')
+  if (t == null) return null
+  const n = Number(String(t).trim())
+  return Number.isFinite(n) && n >= 0 && n <= 60 ? Math.round(n) : 5
+}
+
+async function pickRoutes (routes, current) {
+  const sel = new Set(current || [])
+  const uniq = []
+  for (const r of routes) if (!uniq.some(u => u.route === r.route)) uniq.push(r)
+  for (;;) {
+    const opts = [`완료 (${sel.size ? sel.size + '개 선택' : '모든 노선'})`, ...uniq.map(r => (sel.has(r.route) ? '[선택] ' : '') + r.route + (r.dest ? ' → ' + r.dest : ''))]
+    const i = await K.choose('탈 노선 고르기', opts, '여러 개 고를 수 있어요. 고르지 않으면 모든 노선을 보여줘요.')
+    if (i < 0) return null
+    if (i === 0) return [...sel]
+    const r = uniq[i - 1].route
+    if (sel.has(r)) sel.delete(r)
+    else sel.add(r)
+  }
+}
+
+async function addBusStop (env) {
+  if (!Sec.has('dataGoKr')) { await K.notice('공공데이터포털 키가 필요해요', '설정 → API 키 → 공공데이터포털 인증키를 먼저 넣어 주세요.'); return null }
+  const q = await K.ask('버스 정류장 검색', '정류장 이름 일부를 적으세요 (예: 시청역)', '', '정류장 이름')
+  if (!q || !q.trim()) return null
+  let res
+  try { res = await F.searchBusStops(env.store, q.trim(), env.near) } catch (e) { await K.notice('검색 실패', Sec.safeMessage(e)); return null }
+  if (!res.stops.length) { await K.notice('검색 결과 없음', res.errors.join('\n') || '다른 이름으로 검색해 보세요.'); return null }
+  const labels = res.stops.map(s => `${s.name}${s.no ? ' (' + s.no + ')' : ''} · ${s.provider === 'seoul' ? '서울' : '경기 ' + s.region}${s.distance != null ? ' · ' + (s.distance >= 1000 ? (s.distance / 1000).toFixed(1) + 'km' : s.distance + 'm') : ''}`)
+  const i = await K.choose('정류장 고르기', labels, '같은 이름이 여러 개면 정류장 번호·거리로 방향을 구분하세요.' + (res.errors.length ? '\n(' + res.errors.join(' / ') + ')' : ''))
+  if (i < 0) return null
+  const st = res.stops[i]
+  let routes = []
+  try { routes = await F.busRoutesAt(env.store, st) } catch (e) { /* 노선 목록 없이 직접 입력 */ }
+  let chosen
+  if (routes.length) chosen = await pickRoutes(routes, [])
+  else {
+    const t = await K.ask('노선 번호', '노선 목록을 받지 못했어요. 탈 노선 번호를 쉼표로 적어 주세요 (비우면 모든 노선)', '', '예: 5530, 3')
+    if (t == null) return null
+    chosen = t.split(/[,\s]+/).map(x => x.trim()).filter(Boolean)
+  }
+  if (chosen == null) return null
+  const walkMin = await askWalk('걸어서 걸리는 시간', 5)
+  if (walkMin == null) return null
+  return cleanStop({ kind: 'bus', provider: st.provider, id: st.id, no: st.no, name: st.name, region: st.region, routes: chosen, walkMin })
+}
+
+async function addSubwayStop (env) {
+  if (!Sec.has('seoulSubway')) { await K.notice('서울 지하철 키가 필요해요', '설정 → API 키 → 서울 실시간 지하철 인증키를 먼저 넣어 주세요.'); return null }
+  const q = await K.ask('지하철역', '역 이름을 적으세요 (예: 사당)', '', '역 이름')
+  if (!q || !q.trim()) return null
+  let r
+  try { r = await F.subwayDirections(env.store, q.trim()) } catch (e) { await K.notice('조회 실패', Sec.safeMessage(e)); return null }
+  if (!r.ok) {
+    await K.notice('이 역은 쓸 수 없어요', r.error + (r.notCovered ? '\n\n서울시 실시간 지하철 정보는 서울시 안의 역만 제공돼요. 이 역은 실시간 없이 카카오 경로 추정으로 계산돼요.' : ''))
+    return null
+  }
+  if (!r.dirs.length) { await K.notice('운행 정보 없음', '지금 다니는 열차가 없어 방향을 알 수 없어요. 운행 시간에 다시 시도해 주세요.'); return null }
+  const i = await K.choose(r.name + '역 · 탈 방향', r.dirs.map(d => d.label), '타는 쪽 방향을 고르세요')
+  if (i < 0) return null
+  const d = r.dirs[i]
+  const walkMin = await askWalk('걸어서 걸리는 시간', 5)
+  if (walkMin == null) return null
+  return cleanStop({ kind: 'subway', name: r.name, subwayId: d.subwayId, lineName: d.line, updn: d.updn, dirLabel: d.label.replace(d.line + ' ', ''), walkMin })
+}
+
+async function addStop (env, view, dir) {
+  const i = await K.choose(DIR_LABEL[dir] + ' 정류장·역 추가', ['버스 정류장', '지하철역'])
+  if (i < 0) return
+  const s0 = env.settings()
+  const stop = await (i === 0 ? addBusStop : addSubwayStop)({ ...env, near: startPlace(s0, dir) })
+  if (!stop) return
+  const s = env.settings()
+  const list = [...s.transit[dir], stop].slice(0, MAX_STOPS)
+  env.saveSettings({ ...s, transit: { ...s.transit, [dir]: list } })
+  await K.notice('추가했어요', `${stop.name} · ${stopDetail(stop)}`)
+  await view.reload(false)
+}
+
+async function stopMenu (env, view, dir, idx) {
+  const s = env.settings()
+  const stop = s.transit[dir][idx]
+  const opts = ['걸어서 걸리는 시간 바꾸기']
+  if (stop.kind === 'bus') opts.push('노선 다시 고르기')
+  if (idx > 0) opts.push('맨 위로 (우선 사용)')
+  opts.push('삭제')
+  const i = await K.choose(stop.name, opts, stopDetail(stop) + ` · 걸어서 ${stop.walkMin}분`)
+  if (i < 0) return
+  const list = [...s.transit[dir]]
+  const pick = opts[i]
+  if (pick === '걸어서 걸리는 시간 바꾸기') {
+    const w = await askWalk(stop.name, stop.walkMin)
+    if (w == null) return
+    list[idx] = { ...stop, walkMin: w }
+  } else if (pick === '노선 다시 고르기') {
+    let routes = []
+    try { routes = await F.busRoutesAt(env.store, stop) } catch (e) { return K.notice('노선을 받지 못했어요', Sec.safeMessage(e)) }
+    const chosen = await pickRoutes(routes, stop.routes)
+    if (chosen == null) return
+    list[idx] = { ...stop, routes: chosen }
+  } else if (pick === '맨 위로 (우선 사용)') {
+    list.splice(idx, 1)
+    list.unshift(stop)
+  } else {
+    if (!(await K.confirm('삭제', stop.name + '을(를) 지울까요?', '삭제', true))) return
+    list.splice(idx, 1)
+  }
+  env.saveSettings({ ...s, transit: { ...s.transit, [dir]: list } })
+  await view.reload(false)
+}
+
+/** 카카오 장소 검색으로 집·회사 지정 → 고른 장소의 좌표를 savePoint 로 넘긴다 */
+async function searchPlace (env, which, savePoint) {
+  const label = which === 'home' ? '집' : '회사'
+  const q = await K.ask(label + ' 검색', '장소·건물·주소 이름 (예: 회사 건물 이름)', '', '검색어')
+  if (!q || !q.trim()) return false
+  const s = env.settings()
+  const near = which === 'work' ? s.places.home : s.places.work
+  let list
+  try { list = await F.searchPlaces(env.store, q.trim(), near) } catch (e) { await K.notice('검색 실패', Sec.safeMessage(e)); return false }
+  if (!list.length) { await K.notice('검색 결과 없음', '다른 이름으로 검색해 보세요'); return false }
+  const i = await K.choose(label + ' 고르기', list.map(p => `${p.name} · ${p.address}`))
+  if (i < 0) return false
+  return savePoint(env, which, { lat: list[i].lat, lon: list[i].lon, name: list[i].name })
+}
+
+function renderTransitSettings (table, env, view) {
+  const s = env.settings()
+  K.header(table, 'API 키', '이 아이폰 Keychain에만 저장 · 값은 표시하지 않아요')
+  for (const name of Object.keys(Sec.KEYS)) {
+    const has = Sec.has(name)
+    K.kv(table, Sec.KEYS[name].label, has ? '저장됨' : '없음', { tone: has ? 'ok' : 'sub', note: Sec.KEYS[name].use, onSelect: () => keyMenu(env, view, name) })
+  }
+  K.action(table, '키 발급 방법 (안내 문서)', () => Safari.open(docsUrl(env, 'setup-02-api-keys.md')))
+
+  for (const dir of ['toWork', 'toHome']) {
+    K.space(table)
+    K.header(table, DIR_LABEL[dir] + ' 정류장·역', `최대 ${MAX_STOPS}개 · 위에 있을수록 우선 · 이 아이폰에만 저장`)
+    s.transit[dir].forEach((st, i) => {
+      K.kv(table, st.name, stopDetail(st), { note: `${st.kind === 'subway' ? '지하철' : st.provider === 'seoul' ? '서울 버스' : '경기 버스'} · 걸어서 ${st.walkMin}분`, onSelect: () => stopMenu(env, view, dir, i) })
+    })
+    if (s.transit[dir].length < MAX_STOPS) K.action(table, '+ 정류장·역 추가', () => addStop(env, view, dir))
+  }
+}
+
+module.exports = { renderTransit, renderTransitSettings, searchPlace, keyMenu }
 
   },
   "ui/widget": function (module, exports, require) {
@@ -2015,6 +3782,7 @@ const PALETTE = {
   danger: ['#C4231A', '#FF6961']
 }
 const TONE_SYMBOL = { warm: 'arrow.up', cold: 'arrow.down', same: 'equal' }
+const { timesText } = require('../transit/plan')
 
 function color (name) {
   const p = PALETTE[name] || PALETTE.ink
@@ -2162,6 +3930,46 @@ function alertLines (w, b, max) {
   }
 }
 
+/** 교통 줄: 경로 요약(카카오) + 정류장·역 실시간 도착. 그린 줄 수를 돌려준다 */
+function transitRows (w, b, maxRows, withRoute) {
+  const trip = b.trip
+  if (!trip) return 0
+  const rows = []
+  for (const s of trip.stops) {
+    if (s.error && !s.rows.length) rows.push({ s, err: s.error })
+    for (const r of s.rows) rows.push({ s, r })
+  }
+  if (!rows.length && !(withRoute && trip.route)) return 0
+  const box = vstack(w, 3)
+  box.url = tabUrl('transit')
+  let n = 0
+  if (withRoute && trip.route) {
+    const h = hstack(box, 5)
+    symbol(h, 'point.topleft.down.curvedto.point.bottomright.up', 13, 'sub')
+    text(h, trip.route.summary, 13, 'semibold', 'ink', { scale: 0.7 })
+    h.addSpacer()
+    text(h, '경로 ' + trip.route.totalMin + '분', 12, 'regular', 'sub', { scale: 0.8 })
+    n++
+  }
+  for (const it of rows.slice(0, maxRows)) {
+    const h = hstack(box, 5)
+    symbol(h, it.s.kind === 'subway' ? 'tram.fill' : 'bus', 13, 'sub')
+    if (it.err) {
+      text(h, it.s.name, 13, 'semibold', 'ink', { scale: 0.7 })
+      h.addSpacer()
+      text(h, '조회 불가', 12, 'regular', 'sub')
+    } else {
+      text(h, it.r.route, 13, 'semibold', 'ink', { scale: 0.7 })
+      if (it.r.dest) text(h, it.r.dest, 11, 'regular', 'sub', { scale: 0.7 })
+      h.addSpacer()
+      const t = timesText(it.r)
+      text(h, t, 13, 'semibold', it.r.times.length ? 'ok' : 'sub', { scale: 0.7 })
+    }
+    n++
+  }
+  return n
+}
+
 function bottomBar (w, b, family) {
   const row = hstack(w, 8)
   const canButton = typeof row.addButton === 'function'
@@ -2180,9 +3988,15 @@ function footer (w, b) {
   const parts = []
   if (b.weather) parts.push(b.weather.dataLabel)
   else parts.push('날씨 조회 불가')
-  if (b.late || b.homeEta) parts.push('통근 ' + (b.go.source === 'personal' ? '개인 통계' : '설정값') + ' 추정')
+  if (b.trip) parts.push('교통 ' + formatClock(b.trip.fetchedAt) + ' 조회')
+  else if (b.late || b.homeEta) parts.push('통근 ' + (b.go.source === 'personal' ? '개인 통계' : '설정값') + ' 추정')
   parts.push('그림 ' + b.timeText)
   text(w, parts.join(' · '), 10, 'regular', 'sub', { scale: 0.7 })
+}
+
+function formatClock (msv) {
+  const d = new Date(msv + 9 * 3600000)
+  return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0')
 }
 
 function baseWidget (now) {
@@ -2206,8 +4020,12 @@ function buildLarge (b, now) {
   const focus = vstack(w, 5)
   focus.url = tabUrl('work')
   for (const line of b.focus) {
-    focusRow(focus, line, 16)
+    focusRow(focus, line, line.kind === 'board' ? 14 : 16)
     if (line.progress != null) progressBar(focus, line.progress)
+  }
+  if (b.trip) {
+    w.addSpacer(6)
+    transitRows(w, b, b.alerts.length >= 2 ? 1 : 2, true)
   }
   w.addSpacer(6)
   divider(w)
@@ -2234,7 +4052,7 @@ function buildMedium (b, now) {
   if (b.focus[0]) focusRow(focus, b.focus[0], 14)
   w.addSpacer()
   if (b.alerts.length) alertLines(w, b, 1)
-  else if (b.weather) weatherLines(w, { ...b, weather: { ...b.weather, outfit: null } })
+  else if (b.trip && transitRows(w, b, 1, false)) { /* 교통 한 줄 */ } else if (b.weather) weatherLines(w, { ...b, weather: { ...b.weather, outfit: null } })
   if (b.next) {
     w.addSpacer(4)
     bottomBar(w, b, 'medium')
