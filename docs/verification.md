@@ -31,6 +31,10 @@
 | URL 스킴 | 공식 확인 | `scriptable:///run/스크립트이름` (이름은 URL 인코딩), `scriptable:///open/…`, `scriptable:///add`. `https://open.scriptable.app/run/…` 도 가능. `URLScheme.forRunningScript()` | https://scriptable.app/docs/reference/urlscheme/ |
 | Request | 공식 확인 | `headers`(→ `Authorization: KakaoAK …` 지정 가능), `timeoutInterval`(초), `loadString/loadJSON`, 완료 후 `response.statusCode` | https://scriptable.app/docs/reference/request/ |
 | Script | 공식 확인 | `setWidget`, `complete()`, `setShortcutOutput`. `App.close()` 같은 API는 없음 | https://scriptable.app/docs/reference/script/ |
+| 스택 안의 버튼·진행 막대 | 공식 확인 | WidgetStack 에도 `addButton`, `addRefreshButton`, `addProgress(value,{style:'linear'})`. "Interactive controls take precedence over a URL on the containing stack." | https://scriptable.app/docs/reference/widgetstack/ |
+| WidgetDate | 공식 확인 | `applyTimerStyle()` 로 위젯 안에서 남은 시간이 스스로 줄어듦(갱신 없이) | https://scriptable.app/docs/reference/widgetdate/ |
+| Timer | 공식 확인 | `setTimeout` 대신 `Timer.schedule(ms, repeats, fn)`, `invalidate()` → 위치·네트워크 시간 제한에 사용 | https://scriptable.app/docs/reference/timer/ |
+| DatePicker | 공식 확인 | `pickTime()`, `pickDate()` → 설정 화면 시각·날짜 입력 | https://scriptable.app/docs/reference/datepicker/ |
 | XMLParser | 공식 확인 | XML 응답 파싱용 (서울 버스 API가 XML 전용이라 필요) | https://scriptable.app/docs/reference/xmlparser/ |
 
 ## 2. iOS / Apple
@@ -87,6 +91,15 @@
 | 특일정보(공휴일) | 확인(검색 요약) | `apis.data.go.kr/B090041/openapi/service/SpcdeInfoService/getRestDeInfo` (solYear, solMonth). 키 없을 때를 위해 기본 목록을 코드에 포함 | https://www.data.go.kr/data/15012690/openapi.do |
 | 지하철 운행 장애 공지 | 공식 확인(데이터셋 존재) | 서울교통공사_지하철알림정보: 지연·사고·무정차·시간표 변경 공지, 1분마다 갱신, JSON+XML. 세부 파라미터는 Phase 2에서 확인 | https://www.data.go.kr/data/15144070/openapi.do |
 | TOPIS 공지 | 미확인 | 서울시 교통 공지 API 후보 (OA-12601) | https://data.seoul.go.kr/dataList/OA-12601/S/1/datasetView.do |
+
+## 6-1. 키 없이 쓰는 지도 링크·공휴일 (Phase 1)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 카카오맵 길찾기 URL | 공식 확인 | `https://map.kakao.com/link/by/{이동수단}/이름,위도,경도/이름,위도,경도`. 이동수단: 자동차 `car`, **대중교통 `traffic`**, 도보 `walk`, 자전거 `bicycle`. 대중교통은 경유지 불가. **API 키 불필요** (사용자의 Claude 위젯 아티팩트에서 쓰던 방식과 같음) | https://apis.map.kakao.com/web/guide/ (지도 URL) |
+| 공휴일 목록 | 공식 자료 | 한국천문연구원 달력자료 2026·2027·2028. 2027·2028은 "월력요항 공식 발표 전 자료"(V1.0a, 2026-06-30 생성) → 코드 기본값으로 넣고 Phase 2에서 특일정보 API로 보완. 2027부터 노동절·제헌절 공휴일 반영됨 | https://astro.kasi.re.kr/life/post/calendarData?year=2027 |
+
+참고: 사용자의 Claude 위젯 아티팩트("My Daily")를 검토해 모드·우산·옷차림·생활 지수 규칙의 아이디어를 참고했다. 그 파일의 집·회사 좌표는 **저장소에 옮기지 않았다**(개인 위치). 좌표는 앱 설정 화면에서 아이폰 로컬에만 저장한다.
 
 ## 7. 사용자 결정 (Phase 0 질문 답변)
 

@@ -68,7 +68,51 @@ function formatAgo (from, now) {
   return `${Math.floor(h / 24)}일 전`
 }
 
+/** 'YYYY-MM-DD' + 자정 이후 분 → 그 서울 시각의 epoch ms */
+function msAtSeoul (dateKey, minutes) {
+  const [y, m, d] = dateKey.split('-').map(Number)
+  return Date.UTC(y, m - 1, d) - SEOUL_OFFSET_MS + minutes * 60000
+}
+
+/** 'YYYY-MM-DD' 에 n일 더하기 */
+function addDays (dateKey, n) {
+  const [y, m, d] = dateKey.split('-').map(Number)
+  const t = new Date(Date.UTC(y, m - 1, d + n))
+  return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth() + 1)}-${pad2(t.getUTCDate())}`
+}
+
+/** 'YYYY-MM-DD' 의 요일 (0=일) */
+function weekdayOf (dateKey) {
+  const [y, m, d] = dateKey.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay()
+}
+
+/** 분 → 'HH:MM' (24시간 넘으면 다음 날로 감김) */
+function hm (minutes) {
+  const v = ((Math.round(minutes) % 1440) + 1440) % 1440
+  return `${pad2(Math.floor(v / 60))}:${pad2(v % 60)}`
+}
+
+/** 분 → '1시간 20분' / '45분' */
+function durationText (minutes) {
+  const v = Math.max(0, Math.round(minutes))
+  if (v < 60) return `${v}분`
+  return `${Math.floor(v / 60)}시간` + (v % 60 ? ` ${v % 60}분` : '')
+}
+
+/** '12월 15일 (화)' 형식을 dateKey 로 */
+function formatDateKey (dateKey) {
+  const [, m, d] = dateKey.split('-').map(Number)
+  return `${m}월 ${d}일 (${WEEKDAYS_KO[weekdayOf(dateKey)]})`
+}
+
 module.exports = {
+  msAtSeoul,
+  addDays,
+  weekdayOf,
+  hm,
+  durationText,
+  formatDateKey,
   SEOUL_OFFSET_MS,
   WEEKDAYS_KO,
   seoulParts,
