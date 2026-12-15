@@ -99,6 +99,9 @@
 | 카카오맵 길찾기 URL | 공식 확인 | `https://map.kakao.com/link/by/{이동수단}/이름,위도,경도/이름,위도,경도`. 이동수단: 자동차 `car`, **대중교통 `traffic`**, 도보 `walk`, 자전거 `bicycle`. 대중교통은 경유지 불가. **API 키 불필요** (사용자의 Claude 위젯 아티팩트에서 쓰던 방식과 같음) | https://apis.map.kakao.com/web/guide/ (지도 URL) |
 | 공휴일 목록 | 공식 자료 | 한국천문연구원 달력자료 2026·2027·2028. 2027·2028은 "월력요항 공식 발표 전 자료"(V1.0a, 2026-06-30 생성) → 코드 기본값으로 넣고 Phase 2에서 특일정보 API로 보완. 2027부터 노동절·제헌절 공휴일 반영됨 | https://astro.kasi.re.kr/life/post/calendarData?year=2027 |
 
+| Apple 지도 장소 URL | 공식 확인 · 기기 확인 필요 | `https://maps.apple.com/place?coordinate=위도,경도&name=…` 형식이 공식. 실제 "공유 → 복사" 링크가 이 형식인지, 단축 링크(maps.apple/p/…)를 열면 좌표가 나오는지는 기기 확인 필요 → 링크에서 좌표를 못 찾으면 한 번 열어 최종 주소·페이지에서 다시 찾음 | https://developer.apple.com/documentation/mapkit/unified-map-urls |
+| 카카오맵·네이버 공유 링크 | 미확인 | 장소 공유는 단축 링크(kko.to, naver.me)로 장소 ID만 담는 경우가 많아 좌표가 없을 수 있음. 키 없이는 장소 ID → 좌표 변환 불가 → Phase 2 카카오 장소 검색으로 해결 | — |
+
 참고: 사용자의 Claude 위젯 아티팩트("My Daily")를 검토해 모드·우산·옷차림·생활 지수 규칙의 아이디어를 참고했다. 그 파일의 집·회사 좌표는 **저장소에 옮기지 않았다**(개인 위치). 좌표는 앱 설정 화면에서 아이폰 로컬에만 저장한다.
 
 ## 7. 사용자 결정 (Phase 0 질문 답변)

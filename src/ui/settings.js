@@ -28,15 +28,58 @@ async function editSchedule (env, view, key) {
   await view.reload(false)
 }
 
+/**
+ * 지도 앱 링크(또는 좌표 글자)로 집·회사 저장. 설정 화면과 공유 시트에서 함께 쓴다.
+ * @returns {Promise<boolean>} 저장했는지
+ */
+async function savePlaceFromText (env, which, text) {
+  const { resolvePlaceText, describePoint } = require('../data')
+  const label = which === 'home' ? '집' : '회사'
+  const p = await resolvePlaceText(text)
+  if (!p) {
+    await K.notice('좌표를 찾지 못했어요',
+      '이 링크에는 위치 좌표가 없어요.\n\nApple 지도에서 장소 → 공유 → "복사"로 받은 링크가 가장 잘 돼요. ' +
+      '카카오맵·네이버 지도 장소 링크는 좌표가 빠져 있는 경우가 많아요(카카오 키를 넣는 Phase 2부터는 장소 이름 검색으로 지정할 수 있어요).')
+    return false
+  }
+  const lat = Math.round(p.lat * 1e5) / 1e5
+  const lon = Math.round(p.lon * 1e5) / 1e5
+  const where = await describePoint(lat, lon)
+  for (;;) {
+    const i = await K.choose(label + ' 위치 확인', ['이 위치로 저장', '지도에서 확인하기'],
+      (p.name ? p.name + '\n' : '') + (where || '주소 확인 불가') + '\n(좌표는 이 아이폰에만 저장돼요)')
+    if (i < 0) return false
+    if (i === 1) {
+      Safari.open('https://map.kakao.com/link/map/' + encodeURIComponent(p.name || label) + ',' + lat + ',' + lon)
+      continue
+    }
+    break
+  }
+  const name = await K.ask(label + ' 이름', '위젯에 보일 짧은 이름', p.name || label)
+  if (name == null) return false
+  const s = env.settings()
+  env.saveSettings({ ...s, places: { ...s.places, [which]: { name: name.trim().slice(0, 30) || label, lat, lon } } })
+  return true
+}
+
 async function editPlace (env, view, which) {
   const label = which === 'home' ? '집' : '회사'
   const s = env.settings()
   const cur = s.places[which]
-  const opts = ['지금 있는 곳으로 지정']
+  const opts = ['지도 앱 링크 붙여넣기', '지금 있는 곳으로 지정']
   if (cur) opts.push('이름 바꾸기', '지우기')
-  const i = await K.choose(label + ' 위치', opts, '정확한 장소 검색은 Phase 2(카카오 키 등록 후)에 추가돼요. 지금은 그 장소에 있을 때 지정해 주세요.')
+  const i = await K.choose(label + ' 위치', opts,
+    '지도 앱에 저장해 둔 ' + label + ' → 공유 → 복사 한 뒤 "링크 붙여넣기"를 고르세요. 지금 그곳에 있다면 "지금 있는 곳"도 돼요.')
   if (i < 0) return
   if (i === 0) {
+    let clip = ''
+    try { clip = Pasteboard.pasteString() || '' } catch (e) { /* 클립보드 없음 */ }
+    const text = await K.ask(label + ' 링크', '복사한 지도 링크를 붙여넣으세요 (좌표 "37.5, 127.0" 도 돼요)', /https?:|\d+\.\d+/.test(clip) ? clip : '', '링크 또는 좌표')
+    if (!text) return
+    if (await savePlaceFromText(env, which, text)) await view.reload(true)
+    return
+  }
+  if (i === 1) {
     let loc
     try {
       Location.setAccuracyToBest()
@@ -93,7 +136,7 @@ function renderSettings (table, env, view) {
   K.kv(table, SCHEDULE_LABELS.marginMin, s.schedule.marginMin + '분', { onSelect: () => editSchedule(env, view, 'marginMin') })
 
   K.space(table)
-  K.header(table, '장소', '좌표는 이 아이폰에만 저장돼요')
+  K.header(table, '장소', '지도 앱 링크 붙여넣기 또는 지금 있는 곳 · 좌표는 이 아이폰에만 저장')
   K.kv(table, '집', s.places.home ? s.places.home.name : '미지정', { tone: s.places.home ? 'ink' : 'sub', onSelect: () => editPlace(env, view, 'home') })
   K.kv(table, '회사', s.places.work ? s.places.work.name : '미지정', { tone: s.places.work ? 'ink' : 'sub', onSelect: () => editPlace(env, view, 'work') })
   K.kv(table, '현재 위치로 날씨 보기', s.useCurrentLocation ? '켜짐' : '꺼짐', {
@@ -129,4 +172,4 @@ function renderSettings (table, env, view) {
   K.line(table, '공휴일: 한국천문연구원 달력자료 (2026~2028)', { small: true })
 }
 
-module.exports = { renderSettings }
+module.exports = { renderSettings, savePlaceFromText }

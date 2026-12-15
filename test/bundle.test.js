@@ -31,7 +31,7 @@ function stub (log) {
   })
 }
 
-function makeEnv ({ mode, libDir, widgetAction, query, shortcutParameter, location = true, network = true }) {
+function makeEnv ({ mode, libDir, widgetAction, query, shortcutParameter, urls, sheet = [], location = true, network = true }) {
   const log = []
   const out = { widget: null, shortcutOutput: null, snapshots: {}, log, alerts: [] }
   const firstDay = addDays(seoulDateKey(new Date()), -1)
@@ -75,7 +75,7 @@ function makeEnv ({ mode, libDir, widgetAction, query, shortcutParameter, locati
     addTextField () {}
     textFieldValue () { return '' }
     async presentAlert () { out.alerts.push(this.message); return 0 }
-    async presentSheet () { return -1 }
+    async presentSheet () { return sheet.length ? sheet.shift() : -1 }
   }
   const fm = {
     joinPath: (a, b) => path.join(a, b),
@@ -116,7 +116,8 @@ function makeEnv ({ mode, libDir, widgetAction, query, shortcutParameter, locati
       runsInApp: mode === 'app',
       widgetFamily: mode === 'widget' ? (query && query.family) || 'large' : null
     },
-    args: { widgetAction: widgetAction || null, queryParameters: query || {}, shortcutParameter: shortcutParameter || null }
+    args: { widgetAction: widgetAction || null, queryParameters: query || {}, shortcutParameter: shortcutParameter || null, urls: urls || [], plainTexts: [] },
+    Pasteboard: { pasteString: () => '' }
   }
   const context = vm.createContext(sandbox)
   const m = { exports: {} }
@@ -200,4 +201,14 @@ test('앱 화면: 다섯 탭 모두 오류 없이 그린다', async () => {
   assert.match(s.life, /빨래/)
   assert.match(s.settings, /근무시간/)
   assert.match(s.settings, /길찾기 연결/)
+})
+
+test('지도 앱 공유 시트로 받은 링크를 회사 위치로 저장한다', async () => {
+  const dir = tmp()
+  const link = 'https://maps.apple.com/place?coordinate=35.5,128.5&name=Office'
+  const e = makeEnv({ mode: 'share', libDir: dir, urls: [link], sheet: [1, 0] })
+  await e.run()
+  const s = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))
+  assert.deepEqual([s.places.work.lat, s.places.work.lon], [35.5, 128.5])
+  assert.equal(s.places.home, null)
 })
