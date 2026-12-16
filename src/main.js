@@ -81,7 +81,7 @@ async function notify (dir, title, body) {
 
 async function widgetView (store, dir, family) {
   const settings = store.loadSettings()
-  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null }
+  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, tap: settings.widgetTap }
   // 날씨는 큰 위젯(세로로 긴 위젯 포함)에만
   const weather = family === 'large' || /^extraLarge/.test(family || '')
     ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)
@@ -94,6 +94,7 @@ async function widgetView (store, dir, family) {
   const [res, w] = await Promise.all([F.evaluate({ store, settings, dir, detail: 'main', timeoutS: 6 }), weather])
   v.weather = w
   v.fetchedAt = res.fetchedAt
+  v.landingURL = res.landingURL || null
   if (!res.ok) v.message = '조회 불가 (' + res.error + ')'
   else if (res.mineMissing) v.message = '이번 조회에서 내 경로를 못 찾았어요. 눌러서 앱에서 확인해 주세요'
   else v.mine = res.list[0]
@@ -165,7 +166,7 @@ async function run (ctx) {
       },
       sendNow: d => sendRouteAlert(store, d),
       usage: () => Q.usageText(store.loadQuota(), seoulDateKey(new Date()))
-    }, input.dir)
+    }, input.dir, (args.queryParameters || {}).section)
     return
   }
 

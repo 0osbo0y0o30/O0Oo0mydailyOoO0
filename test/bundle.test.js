@@ -39,7 +39,7 @@ function apiResponse (url) {
   if (url.startsWith('https://api.open-meteo.com/v1/forecast')) return FORECAST
   if (url.includes('dapi.kakao.com/v2/routing/publictraffic')) return KAKAO
   if (url.includes('dapi.kakao.com/v2/local/search')) return { documents: [{ id: '1', place_name: '테스트 회사', road_address_name: '어딘가로 1', x: '127.1', y: '37.6' }] }
-  if (url.includes('getStationByUid')) return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ rtNm: '5530', adirection: '중앙', arrmsg1: '6분후[3번째 전]', arrmsg2: '15분후[8번째 전]' }, { rtNm: '9000', arrmsg1: '2분후[1번째 전]' }] } }
+  if (url.includes('getStationByUid')) return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ rtNm: '5530', adirection: '중앙', arrmsg1: '6분후[3번째 전]', arrmsg2: '15분후[8번째 전]' }, { rtNm: '9000', arrmsg1: '2분후[1번째 전]', arrmsg2: '12분후[6번째 전]' }] } }
   if (url.includes('getStationByName')) return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ arsId: '22001', stNm: '앞정류장', tmX: '127.0', tmY: '37.5' }, { arsId: '22002', stNm: '앞정류장', tmX: '127.01', tmY: '37.51' }] } }
   if (url.includes('swopenAPI.seoul.go.kr') && url.includes(encodeURIComponent('환승'))) {
     return { realtimeArrivalList: [
@@ -91,26 +91,30 @@ function makeEnv ({ family, oldScriptable, mode, inApp, libDir, shortcutParamete
     async presentAlert () { out.alerts.push(this.title + ': ' + (this.message || '')); return 0 }
     async presentSheet () { return sheet.length ? sheet.shift() : -1 }
   }
-  // 위젯 요소: 스택마다 한 줄(row)에 글자를 모은다. 날짜(카운트다운)는 [타이머 HH:MM]
-  function makeStack (w, row) {
+  // 위젯 요소를 나무 구조로 기록: 세로 스택은 줄마다, 가로 스택은 한 줄로 (widgetText 참고)
+  function makeStack (w, node) {
+    const add = n => { node.children.push(n); return n }
     return {
-      addText (t) { row.push(t); return {} },
+      node,
+      addText (t) { add({ t: String(t) }); return {} },
       addImage (img) { w.symbols.push(img.name); return {} },
-      addDate (d) { row.push('[타이머 ' + d.toISOString().slice(11, 16) + ']'); w.dates.push(d); return { applyTimerStyle () {}, applyRelativeStyle () {}, rightAlignText () {}, leftAlignText () {} } },
-      addStack () { const st = makeStack(w, row); w.stacks.push(st); return st },
+      addDate (d) { add({ t: '[타이머 ' + d.toISOString().slice(11, 16) + ']' }); w.dates.push(d); return { applyTimerStyle () {}, applyRelativeStyle () {}, rightAlignText () {}, leftAlignText () {} } },
+      addStack () { const st = makeStack(w, add({ vertical: false, children: [] })); w.stacks.push(st); return st },
       addSpacer () {},
       centerAlignContent () {},
-      layoutVertically () {},
-      layoutHorizontally () {},
+      layoutVertically () { node.vertical = true },
+      layoutHorizontally () { node.vertical = false },
       setPadding () {},
-      ...(oldScriptable ? {} : { addRefreshButton (title) { w.refreshButton = title; row.push('[' + title + ']') } })
+      ...(oldScriptable ? {} : { addRefreshButton (title) { w.refreshButton = title; add({ t: '[' + title + ']' }) } })
     }
   }
   class ListWidget {
-    constructor () { this.texts = []; this.symbols = []; this.dates = []; this.stacks = []; out.widget = this }
-    addText (t) { this.texts.push(t); return {} }
-    addSpacer () {}
-    addStack () { const row = []; this.texts.push(row); const st = makeStack(this, row); this.stacks.push(st); return st }
+    constructor () {
+      this.root = { vertical: true, children: [] }
+      Object.assign(this, makeStack(this, this.root))
+      this.symbols = []; this.dates = []; this.stacks = []
+      out.widget = this
+    }
   }
   const fm = {
     joinPath: (a, b) => path.join(a, b),
@@ -176,7 +180,14 @@ function withSettings (s) {
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(s))
   return dir
 }
-const widgetText = w => w.texts.map(t => Array.isArray(t) ? t.join(' ') : t).join('\n')
+function renderNode (n) {
+  if (n.t != null) return n.t
+  const parts = n.children.map(renderNode).filter(x => x !== '')
+  if (n.vertical) return parts.join('\n')
+  if (parts.length === 1) return parts[0]
+  return parts.map(x => x.replace(/\n/g, ' ')).join(' ')
+}
+const widgetText = w => renderNode(w.root)
 const tableText = t => t.rows.flatMap(r => r.cells.flatMap(c => [c.title, c.subtitle])).filter(Boolean).join('\n')
 const noKeys = s => { for (const v of Object.values(KEYS)) assert.ok(!s.includes(v), '키가 보임') }
 
@@ -196,7 +207,12 @@ test('위젯: 내 경로 하나만 실시간으로 (출발 시각·구간)', asy
   // 큰 위젯 위쪽 날씨 2줄: 기온·하늘·최고최저 / 어제 비교·우산
   assert.match(t, /^2° 비 · (오늘|내일) 최고 10° 최저 0°$/m)
   assert.match(t, /(어제보다 7°C 추워요|내일 아침은 오늘과 비슷해요) 우산 필요/)
-  assert.match(t, /교통 \d\d:\d\d · 날씨 \d\d:\d\d 조회 \[새로고침\]$/m)
+  assert.match(t, /^출근 · 내 경로 \[새로고침\]$/m) // 새로고침 버튼은 경로 카드 머리 줄
+  assert.match(t, /^교통 \d\d:\d\d · 날씨 \d\d:\d\d 조회$/m)
+  // 카드마다 누르면 가는 곳: 날씨 카드 → 앱 날씨, 경로 카드 → 앱 경로
+  const urls = e.out.widget.stacks.map(st => st.url).filter(Boolean)
+  assert.deepEqual(urls.map(u => /section=(\w+)/.exec(u)[1]), ['weather', 'route'])
+  assert.ok(urls.every(u => u.includes('dir=toWork')))
   assert.equal(e.out.widget.refreshButton, '새로고침')
   assert.ok(e.out.widget.symbols.includes('cloud.rain'))
   // 큰 글자 출발 시각 + 카운트다운, 둘째 줄 도착
@@ -208,7 +224,7 @@ test('위젯: 내 경로 하나만 실시간으로 (출발 시각·구간)', asy
   // 배지 색: 5530(간선) 파랑, 2호선 초록
   const bgs = e.out.widget.stacks.map(st => st.backgroundColor && st.backgroundColor.hex).filter(Boolean)
   assert.deepEqual(bgs, ['#3D5BAB', '#00A84D'])
-  assert.doesNotMatch(t, /추천 ·|최단|추천 경로/)
+  assert.doesNotMatch(t, /^추천|최단|추천 경로/m)
   // 내 경로는 저장된 정류장을 쓰므로 정류장 검색을 하지 않는다
   assert.ok(!e.out.requests.some(r => r.url.includes('getStationByName')))
   assert.equal(e.out.requests.find(r => r.url.includes('dapi.kakao.com')).headers.Authorization, 'KakaoAK ' + KEYS['mydaily.key.kakao'])
@@ -393,17 +409,75 @@ test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은
   const L = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: set() })
   await L.run()
   const lt = widgetText(L.out.widget)
-  assert.match(lt, /^(오늘|내일) 날씨$/m)
-  assert.match(lt, /^우산 필요 · /m)
-  assert.match(lt, / 추천$/m)
+  // 큰 위젯: 날씨 카드 셋째 줄에 옷차림·비 시각, 비교표는 없음
+  assert.match(lt, /^패딩, 장갑, 목도리 추천( · .+)?$/m)
   assert.doesNotMatch(lt, /아침 7:30/)
   const T = makeEnv({ family: 'extraLargePortrait', mode: 'widget', widgetParameter: '출근', libDir: set() })
   await T.run()
   const tt = widgetText(T.out.widget)
   assert.match(tt, /^2° 비 · /m)
+  assert.match(tt, /^(오늘|내일) 날씨$/m)
+  assert.match(tt, /^우산 필요 · /m)
   assert.match(tt, /^아침 7:30 2° (어제 9° \(-7°\)|오늘 2°)$/m)
   const S = makeEnv({ family: 'small', mode: 'widget', widgetParameter: '출근', libDir: set() })
   await S.run()
   assert.equal(S.out.widget.refreshButton, '갱신')
   assert.ok(S.out.requests.every(r => !r.url.includes('open-meteo')))
+})
+
+test('중간 위젯: 경로 카드 하나, 도착·조회 시각은 머리 줄에', async () => {
+  const e = makeEnv({ family: 'medium', mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await e.run()
+  const t = widgetText(e.out.widget)
+  assert.match(t, /^출근 · 내 경로 +· \d\d:\d\d 도착 · \d\d:\d\d 조회 \[새로고침\]$/m)
+  assert.doesNotMatch(t, /^교통 /m)
+  assert.doesNotMatch(t, /다음 /) // 중간 위젯은 다른 버스 줄 없음
+  assert.ok(e.out.requests.every(r => !r.url.includes('open-meteo')))
+})
+
+test('위젯: 경로 카드를 카카오맵으로 열도록 설정', async () => {
+  const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE }, widgetTap: 'kakao' }) })
+  await e.run()
+  const urls = e.out.widget.stacks.map(st => st.url).filter(Boolean)
+  assert.deepEqual(urls, [urls[0], 'https://map.kakao.com/link/by/traffic/test'])
+  assert.match(urls[0], /section=weather/)
+  const s = makeEnv({ family: 'small', mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE }, widgetTap: 'kakao' }) })
+  await s.run()
+  assert.equal(s.out.widget.url, 'https://map.kakao.com/link/by/traffic/test')
+})
+
+test('버스 여러 개: 먼저 오는 차로 계산하고, 다른 버스의 다음 차도 보여 준다', async () => {
+  const two = JSON.parse(JSON.stringify(MINE))
+  two.legs[0].names = ['5530', '9000']
+  const e = makeEnv({ mode: 'shortcut', shortcutParameter: '출근 force', libDir: withSettings({ places: PLACES, routes: { toWork: two } }) })
+  await e.run()
+  // 걷는 3분 안에 오는 9000(2분)은 못 타고 5530(6분), 그다음 9000(12분)
+  assert.match(e.out.notifications[0].body, /^버스 5530 · 앞정류장 \d\d:\d\d \(다음 9000 \d\d:\d\d\)$/m)
+  const w = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: two } }) })
+  await w.run()
+  assert.match(widgetText(w.out.widget), /^5530 앞정류장 \d\d:\d\d 실시간\n다음 9000 \d\d:\d\d$/m)
+})
+
+test('앱: 버스 구간에서 탈 버스를 여러 개 고른다 (정류장의 모든 노선 포함)', async () => {
+  const dir = withSettings({ places: PLACES })
+  // 1: 버스 경로 고르기 → 탈 버스: 2 = "○ 9000" 고르기 → 0 = 완료
+  const e = makeEnv({ mode: 'app', libDir: dir, query: { dir: 'toWork' }, sheet: [1, 2, 0] })
+  await e.run()
+  const btn = e.out.table.rows.find(r => r.cells.some(c => c.title === '전체 경로에서 내 경로 고르기'))
+  await btn.onSelect()
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))
+  assert.deepEqual(saved.routes.toWork.legs[0].names, ['5530', '9000'])
+  assert.match(saved.routes.toWork.summary, /^5530·9000 → 2호선$/)
+  assert.match(tableText(e.out.table), /버스 · 앞정류장\n먼저 오는 차로 계산 · 누르면 버스 고르기\n5530 · 9000/)
+})
+
+test('앱: 위젯 날씨 카드로 열면(section=weather) 날씨가 맨 위', async () => {
+  const e = makeEnv({ mode: 'app', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }), query: { dir: 'toWork', section: 'weather' } })
+  await e.run()
+  const heads = e.out.table.rows.filter(r => r.isHeader).map(r => r.cells[0].title)
+  assert.deepEqual(heads.slice(0, 2), ['날씨', '경로'])
+  const d = makeEnv({ mode: 'app', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }), query: { dir: 'toWork' } })
+  await d.run()
+  assert.deepEqual(d.out.table.rows.filter(r => r.isHeader).map(r => r.cells[0].title).slice(0, 2), ['경로', '날씨'])
+  assert.match(tableText(d.out.table), /경로 카드를 누르면\n[^\n]+\nMy Daily 경로 화면/)
 })

@@ -12,7 +12,9 @@ const DEFAULT_SETTINGS = {
   // 방향별 "내 경로" (카카오 결과에서 고른 것. 정류장·역 이름과 노선 이름만)
   routes: { toWork: null, toHome: null },
   // 주말·공휴일에는 자동 알림을 보내지 않음 (앱에서 "지금 보내기"는 항상 보냄)
-  skipHolidays: true
+  skipHolidays: true,
+  // 위젯의 경로 카드를 누르면: 'app'(My Daily 경로 화면) | 'kakao'(카카오맵 경로)
+  widgetTap: 'app'
 }
 
 function cleanPlace (p) {
@@ -37,6 +39,7 @@ function mergeSettings (saved) {
     out.routes.toHome = cleanPinned(saved.routes.toHome)
   }
   if (typeof saved.skipHolidays === 'boolean') out.skipHolidays = saved.skipHolidays
+  if (saved.widgetTap === 'kakao' || saved.widgetTap === 'app') out.widgetTap = saved.widgetTap
   return out
 }
 

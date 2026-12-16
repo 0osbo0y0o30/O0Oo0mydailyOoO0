@@ -126,8 +126,37 @@ async function keyMenu (env, name) {
 
 // ── 경로 ──
 
+/**
+ * 버스 구간에서 탈 버스 고르기 (여러 개). 고른 버스 중 먼저 오는 차로 계산한다.
+ * 후보: 지금 고른 것 + 카카오 경로에 나온 같은 정류장 버스 + 정류장을 지나는 모든 노선
+ * @returns {Promise<string[]|null>} 취소하면 null
+ */
+async function pickBuses (env, from, stop, current, kakaoNames) {
+  let stopNames = []
+  let err = null
+  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stop) } catch (e) { err = Sec.safeMessage(e) } }
+  const all = []
+  for (const n of [...current, ...kakaoNames, ...stopNames]) if (n && !all.includes(n)) all.push(n)
+  const sel = new Set(current)
+  for (;;) {
+    const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}`)]
+    const msg = `${from} 에서 탈 버스를 모두 고르세요. 고른 버스 중 먼저 오는 차로 계산해요.` +
+      (stop ? '' : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
+    const i = await K.choose('탈 버스 고르기', opts, msg)
+    if (i < 0) return null
+    if (i === 0) {
+      if (sel.size) return all.filter(n => sel.has(n))
+      await K.notice('하나 이상 골라 주세요')
+      continue
+    }
+    const n = all[i - 1]
+    if (sel.has(n)) sel.delete(n)
+    else sel.add(n)
+  }
+}
+
 /** 카카오 경로 하나를 이 방향의 "내 경로"로 저장 */
-async function pin (env, dir, route) {
+async function pin (env, dir, route, allRoutes) {
   if (!Sec.has('dataGoKr') && route.legs.some(l => l.type === 'BUS')) {
     if (!await K.confirm('버스 실시간 없이 저장할까요?', '공공데이터포털 키가 없어 버스 정류장을 찾을 수 없어요. 키를 넣은 뒤 다시 지정하면 버스 실시간이 나와요.', '그래도 저장')) return false
   }
@@ -143,11 +172,21 @@ async function pin (env, dir, route) {
     const j = await K.choose(`"${leg.stops[0]}" 정류장 고르기`, opts, `버스 ${leg.vehicles.map(v => v.name).join('·')} 타는 정류장을 골라 주세요. 길 건너편은 번호가 달라요.`)
     if (j >= 0) { const s = r.stops[j]; pinned.legs[i].stop = { provider: s.provider, id: s.id, name: s.name, no: s.no } }
   }
+  // 버스 구간마다 탈 버스 고르기 (같은 정류장에서 여러 버스를 탈 수 있을 때)
+  let saved = R.cleanPinned(pinned)
+  for (let i = 0; saved && i < saved.legs.length; i++) {
+    const leg = saved.legs[i]
+    if (leg.type !== 'BUS') continue
+    const kakao = R.busCandidates(allRoutes || [route], leg.from, leg.to)
+    if (!leg.stop && kakao.length <= leg.names.length) continue
+    const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
+    if (names) saved = R.setLegNames(saved, i, names)
+  }
   const s = env.settings()
-  s.routes[dir] = R.cleanPinned(pinned)
+  s.routes[dir] = saved
   env.saveSettings(s)
   const miss = pinned.legs.filter(l => l.type === 'BUS' && !l.stop).length
-  await K.notice(`${R.DIR_LABEL[dir]} 내 경로로 저장했어요`, pinned.summary + (miss ? `\n\n버스 정류장 ${miss}곳을 못 찾아 그 구간은 "추정"으로 나와요.` : ''))
+  await K.notice(`${R.DIR_LABEL[dir]} 내 경로로 저장했어요`, (saved ? saved.summary : pinned.summary) + (miss ? `\n\n버스 정류장 ${miss}곳을 못 찾아 그 구간은 "추정"으로 나와요.` : ''))
   return true
 }
 
@@ -160,7 +199,7 @@ async function choiceMenu (env, state, ch) {
   const i = await K.choose(ch.labels.join(' · '), opts, routeTitle(ch.route))
   if (i < 0) return false
   if (opts[i] === '카카오맵에서 열기') { Safari.open(state.result.landingURL); return false }
-  return pin(env, state.dir, ch.route)
+  return pin(env, state.dir, ch.route, state.result && state.result.all)
 }
 
 async function pickFromAll (env, state) {
@@ -168,7 +207,7 @@ async function pickFromAll (env, state) {
   if (!all.length) { await K.notice('먼저 경로를 조회해 주세요'); return false }
   const i = await K.choose(`${R.DIR_LABEL[state.dir]} 경로 ${all.length}개`, all.map(routeTitle), '내가 실제로 타는 환승 경로를 고르세요. 버스 번호가 여러 개인 구간은 그중 아무거나 타는 것으로 봐요.')
   if (i < 0) return false
-  return pin(env, state.dir, all[i])
+  return pin(env, state.dir, all[i], all)
 }
 
 const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
@@ -178,7 +217,7 @@ function planRow (table, ch, nowMs, onSelect) {
   const p = ch.plan
   const meta = `${ch.labels.join(' · ')} · ${ch.route.summary}`
   if (!p) {
-    return K.cells(table, [{ text: `${hm(nowMs + ch.route.totalSec * 1000)} 도착`, size: 19, weight: 'bold', sub: `${meta} · 카카오 예상 ${ch.route.totalMin}분`, w: 100 }], { height: 64, onSelect })
+    return K.cells(table, [{ text: `${hm(nowMs + ch.route.totalSec * 1000)} 도착`, size: 19, weight: 'bold', sub: `${meta} · 카카오 예상 ${ch.route.totalMin}분`, w: 100 }], { height: 64, onSelect, bg: 'card' })
   }
   const est = p.legs.some(l => l.kind !== 'realtime')
   const left = Math.round((p.leaveBy - nowMs) / 60000)
@@ -189,7 +228,7 @@ function planRow (table, ch, nowMs, onSelect) {
   return K.cells(table, [
     { text: `${go} → ${hm(p.arriveAt)} 도착`, size: 19, weight: 'bold', sub: `${meta} · ${p.minutes}분${est ? ' · 일부 추정' : ''}`, w: 76 },
     { ...right, size: 17, weight: 'bold', right: true, w: 24 }
-  ], { height: 66, onSelect })
+  ], { height: 66, onSelect, bg: 'card' })
 }
 
 /** 구간 한 줄: 노선(노선색 글자) · 탑승 정류장 · 시각 · 실시간/추정 */
@@ -199,10 +238,10 @@ function legRow (table, l) {
   const name = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   K.cells(table, [
     { text: '▍' + name, size: 14, weight: 'bold', tone: st.color, w: 30 },
-    { text: l.from, size: 14, sub: l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
+    { text: l.from, size: 14, sub: l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
     { text: hm(l.boardAt), size: 15, weight: 'semibold', tone: l.kind === 'realtime' ? 'ink' : 'sub', right: true, w: 14 },
     { text: kind, size: 12, weight: 'semibold', tone: KIND_TONE[kind], right: true, w: 12 }
-  ], { height: l.kind !== 'realtime' && l.note ? 44 : 36 })
+  ], { height: l.kind !== 'realtime' && l.note || l.alt ? 44 : 36, bg: 'card' })
 }
 
 function renderResult (table, env, state, reload) {
@@ -212,7 +251,7 @@ function renderResult (table, env, state, reload) {
   if (!res.ok) { K.line(table, '경로 조회 불가 (' + res.error + ')', { tone: 'danger', height: 56 }); return }
   if (res.mineMissing) K.line(table, '이번 조회에서 내 경로를 못 찾았어요 (카카오 경로 목록에 없음)', { tone: 'caution', small: true, height: 50 })
   res.list.forEach((ch, i) => {
-    if (i) K.space(table, 8)
+    if (i) K.space(table, 14)
     planRow(table, ch, res.fetchedAt, async () => { if (await choiceMenu(env, state, ch)) await reload(true) })
     if (ch.plan) for (const l of ch.plan.legs) legRow(table, l)
   })
@@ -260,7 +299,9 @@ function render (env, table, state) {
   const dirLabel = R.DIR_LABEL[state.dir]
   const pinned = s.routes[state.dir]
 
-  K.header(table, 'My Daily', '출퇴근 경로 · 버스·지하철 실시간 · 날씨')
+  // 위젯 날씨 카드로 열면 날씨를 맨 위에
+  if (state.section === 'weather') { renderWeather(table, state); K.space(table) }
+  K.header(table, '경로', '출퇴근 · 버스·지하철 실시간')
   K.cells(table, [
     { text: state.dir === 'toWork' ? '출근  집 → 회사' : '퇴근  회사 → 집', size: 17, weight: 'bold', sub: '누르면 방향 바꾸기', w: 70 },
     { text: '새로 조회', size: 15, weight: 'semibold', tone: 'accent', right: true, w: 30 }
@@ -274,9 +315,7 @@ function render (env, table, state) {
     }
   })
   renderResult(table, env, state, reload)
-
-  K.space(table)
-  renderWeather(table, state)
+  if (state.section !== 'weather') { K.space(table); renderWeather(table, state) }
 
   K.space(table)
   K.header(table, `${dirLabel} 내 경로`)
@@ -288,6 +327,22 @@ function render (env, table, state) {
       if (await K.confirm('내 경로 해제', pinned.summary, '해제', true)) { const n = env.settings(); n.routes[state.dir] = null; env.saveSettings(n) }
     })
   })
+  if (pinned) {
+    pinned.legs.forEach((leg, i) => {
+      if (leg.type !== 'BUS') return
+      K.kv(table, `버스 · ${leg.from}`, leg.names.join(' · ') || '–', {
+        note: leg.names.length > 1 ? '먼저 오는 차로 계산 · 누르면 버스 고르기' : '누르면 이 정류장에서 탈 버스 추가',
+        onSelect: run(async () => {
+          const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
+          const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
+          if (!names) return
+          const n = env.settings()
+          n.routes[state.dir] = R.setLegNames(n.routes[state.dir], i, names)
+          env.saveSettings(n)
+        })
+      })
+    })
+  }
   K.action(table, '전체 경로에서 내 경로 고르기', async () => { if (await pickFromAll(env, state)) await load(env, table, state) })
   K.action(table, `지금 ${dirLabel} 알림 보내기`, run(async () => { state.last = await env.sendNow(state.dir) }), { sub: '알림이 잘 오는지 확인' })
   if (state.last) K.line(table, state.last.title + '\n' + state.last.body, { small: true, height: Math.min(260, 36 + state.last.body.split('\n').length * 18) })
@@ -312,6 +367,13 @@ function render (env, table, state) {
     onSelect: run(async () => { const n = env.settings(); n.skipHolidays = !n.skipHolidays; env.saveSettings(n) })
   })
   K.action(table, '출퇴근 시간 자동 알림 만들기 (단축어 안내)', () => Safari.open(DOCS + 'setup-03-shortcuts.md'))
+
+  K.space(table)
+  K.header(table, '위젯')
+  K.kv(table, '경로 카드를 누르면', s.widgetTap === 'kakao' ? '카카오맵 경로' : 'My Daily 경로 화면', {
+    note: '누르면 바꾸기 · 날씨 카드는 항상 My Daily 날씨',
+    onSelect: run(async () => { const n = env.settings(); n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'; env.saveSettings(n) })
+  })
 
   if (env.store.hasLegacy()) {
     K.space(table)
@@ -349,10 +411,10 @@ async function load (env, table, state) {
   render(env, table, state)
 }
 
-async function runApp (env, dir) {
+async function runApp (env, dir, section) {
   const table = new UITable()
   table.showSeparators = true
-  const state = { dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
+  const state = { section: section === 'weather' ? 'weather' : 'route', dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
   render(env, table, state)
   const shown = table.present(false)
   const wx = env.weather
