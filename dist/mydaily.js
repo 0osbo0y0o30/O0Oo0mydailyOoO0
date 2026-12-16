@@ -1,4 +1,4 @@
-// My Daily 0.5.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.5.2 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -674,8 +674,8 @@ async function notify (dir, title, body) {
 async function widgetView (store, dir, family) {
   const settings = store.loadSettings()
   const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null }
-  // 날씨는 큰 위젯에만
-  const weather = family === 'large'
+  // 날씨는 큰 위젯(세로로 긴 위젯 포함)에만
+  const weather = family === 'large' || /^extraLarge/.test(family || '')
     ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)
     : Promise.resolve(null)
   if (!settings.routes[dir]) {
@@ -2482,13 +2482,36 @@ function weatherRows (w, wx) {
  * @param {object|null} v.weather 큰 위젯용 { ok, brief, fetchedAt, stale, error }
  * @param {string} family small|medium|large
  */
+/** 큰 위젯 아래쪽 빈 곳: 우산 시간대·옷차림. 세로로 긴 위젯은 시간대 비교표까지 */
+function weatherDetail (w, wx, tall) {
+  if (!wx || !wx.ok) return
+  const b = wx.brief
+  text(w, `${b.dayLabel} 날씨`, 12, 'semibold', 'accent')
+  w.addSpacer(3)
+  text(w, W.umbrellaLine(b), 13, b.umbrella.level >= 1 ? 'semibold' : null, b.umbrella.level >= 2 ? 'cold' : 'ink', 2)
+  if (b.outfit) {
+    text(w, b.outfit.lines[0], 13, null, 'ink')
+    text(w, b.outfit.lines[1], 13, null, 'sub')
+  }
+  if (!tall) return
+  w.addSpacer(8)
+  text(w, b.evening ? '내일과 오늘 같은 시각' : '오늘과 어제 같은 시각', 12, 'semibold', 'accent')
+  w.addSpacer(3)
+  for (const r of b.table) {
+    const diff = r.diff == null ? '' : `  ${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}°`
+    text(w, `${r.name}  ${W.deg(r.cur)} (${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)})${diff}`, 13, null, r.tone === 'same' ? 'ink' : r.tone)
+  }
+}
+
 function buildWidget (v, family) {
   const w = new ListWidget()
   w.backgroundColor = color('bg')
   const base = URLScheme.forRunningScript()
   w.url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir
   const small = family === 'small'
-  const large = family === 'large'
+  // 세로로 긴 위젯(extraLargePortrait 등)은 큰 위젯 + 날씨 비교표
+  const tall = /^extraLarge/.test(family || '')
+  const large = family === 'large' || tall
   if (large) {
     weatherRows(w, v.weather)
     w.addSpacer(8)
@@ -2510,13 +2533,17 @@ function buildWidget (v, family) {
     }
     if (!small) {
       w.addSpacer(6)
-      const max = large ? 5 : 3
+      const max = tall ? 8 : large ? 5 : 3
       for (const l of p.legs.slice(0, max)) text(w, R.legLine(l), 13, null, l.kind === 'realtime' ? 'ink' : 'sub')
       if (large) {
         w.addSpacer(6)
         text(w, v.mine.route.summary, 12, null, 'sub', 2)
       }
     }
+  }
+  if (large) {
+    w.addSpacer(tall ? 14 : 10)
+    weatherDetail(w, v.weather, tall)
   }
   w.addSpacer()
   const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
@@ -2528,7 +2555,7 @@ function buildWidget (v, family) {
   text(foot, `교통 ${hm(v.fetchedAt)}${wx} 조회${canRefresh || small ? '' : ' · 갱신은 iOS가 정해요'}`, 10, null, 'sub')
   if (canRefresh) {
     foot.addSpacer()
-    foot.addRefreshButton('새로고침')
+    foot.addRefreshButton(small ? '갱신' : '새로고침')
   }
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)

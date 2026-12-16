@@ -243,3 +243,11 @@
 | `ListWidget/WidgetStack.addRefreshButton(title)` | 공식 확인 | "Tapping the button reloads the widget and runs its normal render." iOS·iPadOS 17 이상, 그 크기가 대화형 요소를 지원할 때. "Interactive controls take precedence over a URL on the containing stack" → 버튼은 새로고침, 나머지 영역은 앱 열기 | https://scriptable.app/docs/reference/listwidget/ , https://scriptable.app/docs/reference/widgetstack/ |
 | 옛 Scriptable | 설계 | 함수가 없으면 버튼 없이 "갱신은 iOS가 정해요" 문구만 (테스트로 확인) | — |
 | 실제 동작 | **기기 확인 필요** | 버튼 모양·위치, 눌렀을 때 다시 조회되는지 | — |
+
+## 17. 0.5.1 기기 확인과 0.5.2 (2026-12-16)
+
+- [x] 새로고침 버튼: 작은·중간·큰·세로로 긴 위젯 모두 표시됨 (사용자 스크린샷)
+- [x] 큰 위젯 날씨 2줄 표시 ("5° 이슬비 · 오늘 최고 5° 최저 4°", "어제와 비슷한 기온이에요 · 우산 필요") → 실제 Open-Meteo 응답 해석 확인
+- 세로로 긴 위젯이 중간 위젯 모양으로 나와 아래가 비어 있었음 → `config.widgetFamily` 의 `extraLarge`/`extraLargePortrait` 를 큰 위젯으로 보고 날씨 비교표 추가 (값 목록: https://scriptable.app/docs/reference/config/)
+- 큰 위젯 아래 빈 곳 → 우산 시간대·옷차림 추가
+- 작은 위젯 버튼이 "새로/고침" 두 줄로 접힘 → "갱신"

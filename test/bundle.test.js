@@ -53,7 +53,7 @@ function apiResponse (url) {
   return null
 }
 
-function makeEnv ({ oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+function makeEnv ({ family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
   const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
@@ -141,7 +141,7 @@ function makeEnv ({ oldScriptable, mode, inApp, libDir, shortcutParameter, widge
       current: async () => ({ latitude: 37.5, longitude: 127.0 }),
       reverseGeocode: async () => [{ locality: '어느구', subLocality: '어느동' }]
     },
-    config: { runsInWidget: mode === 'widget', runsInApp: mode === 'app' || !!inApp, widgetFamily: mode === 'widget' ? 'large' : null },
+    config: { runsInWidget: mode === 'widget', runsInApp: mode === 'app' || !!inApp, widgetFamily: mode === 'widget' ? (family || 'large') : null },
     args: { queryParameters: query || {}, shortcutParameter: shortcutParameter || null, widgetParameter: widgetParameter || null, urls: [], plainTexts: [] },
     Keychain: {
       contains: k => Object.prototype.hasOwnProperty.call(keys, k),
@@ -198,7 +198,7 @@ test('위젯: 내 경로 하나만 실시간으로 (출발 시각·구간)', asy
   assert.match(t, /^\d\d:\d\d 출발$/m)
   assert.match(t, /버스 5530 · 앞정류장 \d\d:\d\d$/m)
   assert.match(t, /2호선 · 환승역 \d\d:\d\d$/m) // 실시간 (추정 아님)
-  assert.doesNotMatch(t, /추천|최단/)
+  assert.doesNotMatch(t, /추천 ·|최단|추천 경로/)
   // 내 경로는 저장된 정류장을 쓰므로 정류장 검색을 하지 않는다
   assert.ok(!e.out.requests.some(r => r.url.includes('getStationByName')))
   assert.equal(e.out.requests.find(r => r.url.includes('dapi.kakao.com')).headers.Authorization, 'KakaoAK ' + KEYS['mydaily.key.kakao'])
@@ -373,4 +373,24 @@ test('위젯: 새로고침 버튼이 없는 옛 Scriptable 에서도 그려진�
   const t = widgetText(e.out.widget)
   assert.match(t, /조회 · 갱신은 iOS가 정해요$/m)
   assert.equal(e.out.widget.refreshButton, undefined)
+})
+
+test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은 비교표까지, 작은 위젯은 날씨 없이 "갱신"', async () => {
+  const set = () => withSettings({ places: PLACES, routes: { toWork: MINE } })
+  const L = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: set() })
+  await L.run()
+  const lt = widgetText(L.out.widget)
+  assert.match(lt, /^(오늘|내일) 날씨$/m)
+  assert.match(lt, /^우산 필요 · /m)
+  assert.match(lt, / 추천$/m)
+  assert.doesNotMatch(lt, /아침 7:30/)
+  const T = makeEnv({ family: 'extraLargePortrait', mode: 'widget', widgetParameter: '출근', libDir: set() })
+  await T.run()
+  const tt = widgetText(T.out.widget)
+  assert.match(tt, /^2° 비 · /m)
+  assert.match(tt, /^아침 7:30 {2}2° \((어제 9°\) {2}-7°|오늘 2°\))$/m)
+  const S = makeEnv({ family: 'small', mode: 'widget', widgetParameter: '출근', libDir: set() })
+  await S.run()
+  assert.equal(S.out.widget.refreshButton, '갱신')
+  assert.ok(S.out.requests.every(r => !r.url.includes('open-meteo')))
 })
