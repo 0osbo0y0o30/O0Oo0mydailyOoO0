@@ -105,7 +105,7 @@ function legHTML (l) {
   const kind = R.kindLabel(l)
   const est = l.kind !== 'realtime'
   return `<div class="leg">${badge(l)}<span class="st${est ? ' est' : ''}">${esc(l.from)}</span><span class="t${est ? ' est' : ''}">${hm(l.boardAt)}</span><span class="k ${KIND_CLASS[kind]}">${kind}</span></div>` +
-    (l.alt ? `<div class="alt">다음 ${esc(l.alt.name)} ${hm(l.alt.at)}</div>` : est && l.note ? `<div class="alt">${esc(l.note)}</div>` : '') +
+    (l.alt ? `<div class="alt">${esc(R.altText(l.alt))}</div>` : est && l.note ? `<div class="alt">${esc(l.note)}</div>` : '') +
     (l.missing ? `<div class="alt caution">${esc(l.missing.join('·'))} 도착정보 없음 (이 정류장 번호에 없음)</div>` : '')
 }
 

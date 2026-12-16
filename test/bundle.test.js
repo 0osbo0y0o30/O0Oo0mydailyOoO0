@@ -442,7 +442,7 @@ test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은
   assert.match(tt, /^2° 비 · /m)
   assert.match(tt, /^(오늘|내일) 날씨$/m)
   assert.match(tt, /^우산 필요 · /m)
-  assert.match(tt, /^아침 7:30 2° (어제 9° \(-7°\)|오늘 2°)$/m)
+  assert.match(tt, /^아침 7:30 2° (어제 9° \(-7°\)|오늘 2°( \(0°\))?)$/m)
   const S = makeEnv({ family: 'small', mode: 'widget', widgetParameter: '출근', libDir: set() })
   await S.run()
   assert.match(widgetText(S.out.widget), /^\d\d:\d\d 조회 \[아이콘 새로고침\]$/m)
@@ -478,10 +478,10 @@ test('버스 여러 개: 먼저 오는 차로 계산하고, 다른 버스의 다
   const e = makeEnv({ mode: 'shortcut', shortcutParameter: '출근 force', libDir: withSettings({ places: PLACES, routes: { toWork: two } }) })
   await e.run()
   // 걷는 3분 안에 오는 9000(2분)은 못 타고 5530(6분), 그다음 9000(12분)
-  assert.match(e.out.notifications[0].body, /^버스 5530 · 앞정류장 \d\d:\d\d \(다음 9000 \d\d:\d\d\)$/m)
+  assert.match(e.out.notifications[0].body, /^버스 5530 · 앞정류장 \d\d:\d\d \(다음 9000 \d\d:\d\d → \d\d:\d\d 도착\)$/m)
   const w = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: two } }) })
   await w.run()
-  assert.match(widgetText(w.out.widget), /^5530 앞정류장 \d\d:\d\d 실시간\n다음 9000 \d\d:\d\d$/m)
+  assert.match(widgetText(w.out.widget), /^5530 앞정류장 \d\d:\d\d 실시간\n다음 9000 \d\d:\d\d → \d\d:\d\d 도착$/m)
 })
 
 test('앱: 버스 구간에서 탈 버스를 여러 개 고른다 (정류장의 모든 노선 포함)', async () => {
@@ -494,7 +494,7 @@ test('앱: 버스 구간에서 탈 버스를 여러 개 고른다 (정류장의 
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))
   assert.deepEqual(saved.routes.toWork.legs[0].names, ['5530', '9000'])
   assert.match(saved.routes.toWork.summary, /^5530·9000 → 2호선$/)
-  assert.match(tableText(e.out.table), /버스 · 앞정류장\n먼저 오는 차로 계산 · 누르면 메뉴\n5530 · 9000/)
+  assert.match(tableText(e.out.table), /버스 · 앞정류장\n먼저 도착하는 차로 계산 · 누르면 메뉴\n5530 · 9000/)
 })
 
 test('앱: 위젯 날씨 카드로 열면(section=weather) 날씨가 맨 위', async () => {

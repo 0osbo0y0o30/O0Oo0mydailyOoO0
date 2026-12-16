@@ -131,7 +131,7 @@ async function keyMenu (env, name) {
 const U = env => env.ui || K
 
 /**
- * 버스 구간에서 탈 버스 고르기 (여러 개). 고른 버스 중 먼저 오는 차로 계산한다.
+ * 버스 구간에서 탈 버스 고르기 (여러 개). 고른 버스 중 먼저 (목적지에) 도착하는 차로 계산한다.
  * 후보: 지금 고른 것 + 카카오 경로에 나온 같은 정류장 버스 + 정류장을 지나는 모든 노선
  * @returns {Promise<string[]|null>} 취소하면 null
  */
@@ -146,7 +146,7 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
   const where = stops.map(s => s.name + (s.no ? ` (${s.no})` : '')).join(', ')
   for (;;) {
     const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}${stopNames.length && !stopNames.includes(n) ? ' · 이 번호 도착정보 없음' : ''}`), '+ 목록에 없는 버스 직접 입력']
-    const msg = `${from} 에서 탈 버스를 모두 고르세요. 고른 버스 중 먼저 오는 차로 계산해요.` +
+    const msg = `${from} 에서 탈 버스를 모두 고르세요. 고른 버스 중 먼저 도착하는 차로 계산해요.` +
       (stop ? `\n조회 정류장: ${where}\n타는 버스가 목록에 없으면 정류장 번호가 다를 수 있어요 → "정류장 바꾸기"나 "같은 정류장 묶기"` : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
     const i = await U(env).choose('탈 버스 고르기', opts, msg)
     if (i < 0) return null
@@ -212,7 +212,7 @@ async function busLegMenu (env, state, i) {
     if (j < 0) return
     const s = cand[j]
     save(p => R.setLegStops(p, i, [...extra, { provider: s.provider, id: s.id, name: s.name, no: s.no }]))
-    await U(env).notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 오는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.`)
+    await U(env).notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 도착하는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.`)
   }
 }
 
@@ -301,7 +301,7 @@ function legRow (table, l) {
   const name = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   K.cells(table, [
     { text: '▍' + name, size: 14, weight: 'bold', tone: st.color, w: 30 },
-    { text: l.from, size: 14, sub: l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : l.missing ? `${l.missing.join('·')} 도착정보 없음` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
+    { text: l.from, size: 14, sub: l.alt ? R.altText(l.alt) : l.missing ? `${l.missing.join('·')} 도착정보 없음` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
     { text: hm(l.boardAt), size: 15, weight: 'semibold', tone: l.kind === 'realtime' ? 'ink' : 'sub', right: true, w: 14 },
     { text: kind, size: 12, weight: 'semibold', tone: KIND_TONE[kind], right: true, w: 12 }
   ], { height: l.kind !== 'realtime' && l.note || l.alt || l.missing ? 44 : 36, bg: 'card' })
@@ -396,7 +396,7 @@ function render (env, table, state) {
       if (leg.type !== 'BUS') return
       const extra = (leg.extraStops || []).length
       K.kv(table, `버스 · ${leg.from}${extra ? ` (+${extra}곳)` : ''}`, leg.names.join(' · ') || '–', {
-        note: (leg.names.length > 1 ? '먼저 오는 차로 계산' : '탈 버스 추가') + (extra ? ' · 묶은 정류장도 같이 조회' : '') + ' · 누르면 메뉴',
+        note: (leg.names.length > 1 ? '먼저 도착하는 차로 계산' : '탈 버스 추가') + (extra ? ' · 묶은 정류장도 같이 조회' : '') + ' · 누르면 메뉴',
         onSelect: run(async () => busLegMenu(env, state, i))
       })
     })

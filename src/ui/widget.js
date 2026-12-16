@@ -106,7 +106,7 @@ function legRow (w, l, withAlt) {
   if (withAlt && (l.alt || l.missing)) {
     const a = w.addStack()
     a.setPadding(0, 2, 0, 0)
-    text(a, l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : `${l.missing.join('·')} 도착정보 없음`, 11, null, 'sub')
+    text(a, l.alt ? R.altText(l.alt) : `${l.missing.join('·')} 도착정보 없음`, 11, null, 'sub')
   }
   return row
 }
