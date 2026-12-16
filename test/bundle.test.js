@@ -135,7 +135,10 @@ function makeEnv ({ web, family, oldScriptable, mode, inApp, libDir, shortcutPar
     async loadHTML (h) { this.pages.push(h) }
     present () { return new Promise(resolve => { this.close = resolve }) }
     async evaluateJavaScript (js, cb) {
+      const m = /^__render\(([\s\S]*), (\d+)\)$/.exec(js)
+      if (m) { this.pages.push(JSON.parse(m[1])); this.ver = m[2]; return null }
       this.waitJs = js
+      assert.ok(js.includes(`!=='${this.ver}'`), '지금 화면 판을 기다림')
       if (web.length) return web.shift()
       this.close()
       return new Promise(() => {})
@@ -549,4 +552,11 @@ test('앱 카드 화면: 위젯 날씨 카드로 열면 날씨가 먼저, 목록
   await l.run()
   assert.equal(l.out.web, undefined)
   assert.match(tableText(l.out.table), /앱을 열면\n[^\n]*\n목록 화면/)
+})
+
+test('버스 여러 개 중 정류장 도착 목록에 없는 버스는 "도착정보 없음"', async () => {
+  const legs = [{ ...MINE.legs[0], names: ['5530', '7777'] }, MINE.legs[1]]
+  const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: { ...MINE, legs } } }) })
+  await e.run()
+  assert.match(widgetText(e.out.widget), /^7777 도착정보 없음$/m)
 })

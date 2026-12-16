@@ -140,12 +140,20 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
   const all = []
   for (const n of [...current, ...kakaoNames, ...stopNames]) if (n && !all.includes(n)) all.push(n)
   const sel = new Set(current)
+  const where = stops.map(s => s.name + (s.no ? ` (${s.no})` : '')).join(', ')
   for (;;) {
-    const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}`)]
+    const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}${stopNames.length && !stopNames.includes(n) ? ' · 이 번호 도착정보 없음' : ''}`), '+ 목록에 없는 버스 직접 입력']
     const msg = `${from} 에서 탈 버스를 모두 고르세요. 고른 버스 중 먼저 오는 차로 계산해요.` +
-      (stop ? '' : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
+      (stop ? `\n조회 정류장: ${where}\n타는 버스가 목록에 없으면 정류장 번호가 다를 수 있어요 → "정류장 바꾸기"나 "같은 정류장 묶기"` : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
     const i = await K.choose('탈 버스 고르기', opts, msg)
     if (i < 0) return null
+    if (i === opts.length - 1) {
+      const t = await K.ask('버스 번호 입력', '예: 마을버스 이름이나 번호', '', '버스 번호')
+      const n = t && t.trim().slice(0, 20)
+      if (n && !all.includes(n)) all.push(n)
+      if (n) sel.add(n)
+      continue
+    }
     if (i === 0) {
       if (sel.size) return all.filter(n => sel.has(n))
       await K.notice('하나 이상 골라 주세요')
@@ -161,7 +169,7 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
 async function busLegMenu (env, state, i) {
   const leg = env.settings().routes[state.dir].legs[i]
   const extra = leg.extraStops || []
-  const opts = ['탈 버스 고르기']
+  const opts = ['탈 버스 고르기', '정류장 바꾸기 (번호로 고르기)']
   if (leg.stop) opts.push('같은 정류장 묶기 (번호가 나뉜 곳)')
   if (extra.length) opts.push('묶은 정류장 풀기')
   const no = s => s.no ? ` (${s.no})` : ''
@@ -173,6 +181,17 @@ async function busLegMenu (env, state, i) {
     const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
     const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
     if (names) save(p => R.setLegNames(p, i, names))
+  } else if (opts[k] === '정류장 바꾸기 (번호로 고르기)') {
+    let r
+    try { r = await F.searchBusStops(env.store, leg.from.replace(/\.\S*$/, ''), null, 40) } catch (e) { await K.notice('찾지 못했어요', Sec.safeMessage(e)); return }
+    const list = r.stops.filter(s => !leg.stop || !(s.provider === leg.stop.provider && s.id === leg.stop.id)).sort((a, b) => String(a.no).localeCompare(String(b.no)))
+    if (!list.length) { await K.notice('다른 정류장이 없어요', r.stops.length ? '같은 이름의 다른 번호가 없어요.' : (r.errors.join(', ') || '검색 결과 없음')); return }
+    const j = await K.choose('정류장 고르기', list.map(s => `${s.name}${no(s)} · ${s.region}`),
+      `지금: ${leg.stop ? leg.stop.name + no(leg.stop) : '없음'}\n카카오맵 경로에 나온 정류장 번호(예: 정류장 이름 옆 다섯 자리)와 같은 것을 고르세요.`)
+    if (j < 0) return
+    const s = list[j]
+    save(p => { const c = JSON.parse(JSON.stringify(p)); c.legs[i].stop = { provider: s.provider, id: s.id, name: s.name, no: s.no }; c.legs[i].extraStops = []; return R.cleanPinned(c) })
+    await K.notice('바꿨어요', `${s.name}${no(s)} 의 도착정보로 조회해요. 탈 버스가 맞는지 "탈 버스 고르기"에서 확인하세요.`)
   } else if (opts[k] === '묶은 정류장 풀기') {
     save(p => R.setLegStops(p, i, []))
     await K.notice('풀었어요', `이제 ${leg.stop.name}${no(leg.stop)} 만 조회해요.`)
@@ -279,10 +298,10 @@ function legRow (table, l) {
   const name = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   K.cells(table, [
     { text: '▍' + name, size: 14, weight: 'bold', tone: st.color, w: 30 },
-    { text: l.from, size: 14, sub: l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
+    { text: l.from, size: 14, sub: l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : l.missing ? `${l.missing.join('·')} 도착정보 없음` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
     { text: hm(l.boardAt), size: 15, weight: 'semibold', tone: l.kind === 'realtime' ? 'ink' : 'sub', right: true, w: 14 },
     { text: kind, size: 12, weight: 'semibold', tone: KIND_TONE[kind], right: true, w: 12 }
-  ], { height: l.kind !== 'realtime' && l.note || l.alt ? 44 : 36, bg: 'card' })
+  ], { height: l.kind !== 'realtime' && l.note || l.alt || l.missing ? 44 : 36, bg: 'card' })
 }
 
 function renderResult (table, env, state, reload) {

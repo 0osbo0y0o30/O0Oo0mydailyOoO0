@@ -1,4 +1,4 @@
-// My Daily 0.7.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.7.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -69,7 +69,7 @@ const { parseCoordinates, firstUrl } = require('./placeLink')
 const Q = require('./transit/quota')
 const H = require('./holidays')
 const W = require('./weather')
-const { publicApiError, distanceM, sameName } = require('./transit/common')
+const { publicApiError, distanceM, sameName, normRoute } = require('./transit/common')
 const { seoulDateKey } = require('./time')
 
 // Scriptable 에는 setTimeout 이 없으므로 Timer.schedule(ms, repeats, fn) 을 쓴다
@@ -170,6 +170,8 @@ async function searchBusStops (store, name, near, limit = 20) {
     run('ggBus', B.ggSearchUrl(key, name), B.parseGgStations)
   ])
   guard.save()
+  // 경기 버스 API 를 신청하지 않은 경우: 서울에서 찾았으면 경기 오류는 보여 주지 않는다
+  if (a.length) for (let i = errors.length - 1; i >= 0; i--) if (errors[i].startsWith('경기: ')) errors.splice(i, 1)
   const all = [...a, ...b].map(s => ({ ...s, distance: near ? distanceM(near, s) : null }))
   if (near) all.sort((x, y) => (x.distance == null ? 1e12 : x.distance) - (y.distance == null ? 1e12 : y.distance))
   return { stops: all.slice(0, limit), errors }
@@ -340,8 +342,12 @@ function createSession (store, timeoutS = 12) {
         const extra = saved && saved.stop ? (saved.extraStops || []) : []
         const b = await busArrivals(stop)
         const more = await Promise.all(extra.map(x => busArrivals(x).catch(() => null)))
-        const times = [b, ...more.filter(Boolean)].flatMap(x => R.busTimes(x.arrivals, names, x.fetchedAt)).sort((x, y) => x.at - y.at)
-        return { ok: true, times, names }
+        const got = [b, ...more.filter(Boolean)]
+        const times = got.flatMap(x => R.busTimes(x.arrivals, names, x.fetchedAt)).sort((x, y) => x.at - y.at)
+        // 고른 버스 중 이 정류장(번호) 도착 목록에 아예 없는 버스 → "도착정보 없음"으로 알려 준다
+        const listed = got.flatMap(x => x.arrivals.map(a => normRoute(a.route)))
+        const missing = names.length > 1 ? names.filter(n => !listed.includes(normRoute(n))) : []
+        return { ok: true, times, names, missing }
       } catch (e) {
         return { ok: false, times: [], error: clean(e), names: saved && saved.type === 'BUS' ? saved.names : null }
       }
@@ -1131,7 +1137,8 @@ function timeline (route, rt, nowMs) {
       note = r && r.error ? r.error : '실시간 없음'
     }
     if (firstBoard == null) firstBoard = board
-    legs.push({ type: step.type, name, alt, vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
+    const missing = r && r.ok && Array.isArray(r.missing) && r.missing.length ? r.missing : null
+    legs.push({ type: step.type, name, alt, missing, vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
     t = board + step.sec * 1000
   }
   const firstRealtime = !!legs[0] && legs[0].kind === 'realtime'
@@ -2280,12 +2287,20 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
   const all = []
   for (const n of [...current, ...kakaoNames, ...stopNames]) if (n && !all.includes(n)) all.push(n)
   const sel = new Set(current)
+  const where = stops.map(s => s.name + (s.no ? ` (${s.no})` : '')).join(', ')
   for (;;) {
-    const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}`)]
+    const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}${stopNames.length && !stopNames.includes(n) ? ' · 이 번호 도착정보 없음' : ''}`), '+ 목록에 없는 버스 직접 입력']
     const msg = `${from} 에서 탈 버스를 모두 고르세요. 고른 버스 중 먼저 오는 차로 계산해요.` +
-      (stop ? '' : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
+      (stop ? `\n조회 정류장: ${where}\n타는 버스가 목록에 없으면 정류장 번호가 다를 수 있어요 → "정류장 바꾸기"나 "같은 정류장 묶기"` : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
     const i = await K.choose('탈 버스 고르기', opts, msg)
     if (i < 0) return null
+    if (i === opts.length - 1) {
+      const t = await K.ask('버스 번호 입력', '예: 마을버스 이름이나 번호', '', '버스 번호')
+      const n = t && t.trim().slice(0, 20)
+      if (n && !all.includes(n)) all.push(n)
+      if (n) sel.add(n)
+      continue
+    }
     if (i === 0) {
       if (sel.size) return all.filter(n => sel.has(n))
       await K.notice('하나 이상 골라 주세요')
@@ -2301,7 +2316,7 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
 async function busLegMenu (env, state, i) {
   const leg = env.settings().routes[state.dir].legs[i]
   const extra = leg.extraStops || []
-  const opts = ['탈 버스 고르기']
+  const opts = ['탈 버스 고르기', '정류장 바꾸기 (번호로 고르기)']
   if (leg.stop) opts.push('같은 정류장 묶기 (번호가 나뉜 곳)')
   if (extra.length) opts.push('묶은 정류장 풀기')
   const no = s => s.no ? ` (${s.no})` : ''
@@ -2313,6 +2328,17 @@ async function busLegMenu (env, state, i) {
     const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
     const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
     if (names) save(p => R.setLegNames(p, i, names))
+  } else if (opts[k] === '정류장 바꾸기 (번호로 고르기)') {
+    let r
+    try { r = await F.searchBusStops(env.store, leg.from.replace(/\.\S*$/, ''), null, 40) } catch (e) { await K.notice('찾지 못했어요', Sec.safeMessage(e)); return }
+    const list = r.stops.filter(s => !leg.stop || !(s.provider === leg.stop.provider && s.id === leg.stop.id)).sort((a, b) => String(a.no).localeCompare(String(b.no)))
+    if (!list.length) { await K.notice('다른 정류장이 없어요', r.stops.length ? '같은 이름의 다른 번호가 없어요.' : (r.errors.join(', ') || '검색 결과 없음')); return }
+    const j = await K.choose('정류장 고르기', list.map(s => `${s.name}${no(s)} · ${s.region}`),
+      `지금: ${leg.stop ? leg.stop.name + no(leg.stop) : '없음'}\n카카오맵 경로에 나온 정류장 번호(예: 정류장 이름 옆 다섯 자리)와 같은 것을 고르세요.`)
+    if (j < 0) return
+    const s = list[j]
+    save(p => { const c = JSON.parse(JSON.stringify(p)); c.legs[i].stop = { provider: s.provider, id: s.id, name: s.name, no: s.no }; c.legs[i].extraStops = []; return R.cleanPinned(c) })
+    await K.notice('바꿨어요', `${s.name}${no(s)} 의 도착정보로 조회해요. 탈 버스가 맞는지 "탈 버스 고르기"에서 확인하세요.`)
   } else if (opts[k] === '묶은 정류장 풀기') {
     save(p => R.setLegStops(p, i, []))
     await K.notice('풀었어요', `이제 ${leg.stop.name}${no(leg.stop)} 만 조회해요.`)
@@ -2419,10 +2445,10 @@ function legRow (table, l) {
   const name = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   K.cells(table, [
     { text: '▍' + name, size: 14, weight: 'bold', tone: st.color, w: 30 },
-    { text: l.from, size: 14, sub: l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
+    { text: l.from, size: 14, sub: l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : l.missing ? `${l.missing.join('·')} 도착정보 없음` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
     { text: hm(l.boardAt), size: 15, weight: 'semibold', tone: l.kind === 'realtime' ? 'ink' : 'sub', right: true, w: 14 },
     { text: kind, size: 12, weight: 'semibold', tone: KIND_TONE[kind], right: true, w: 12 }
-  ], { height: l.kind !== 'realtime' && l.note || l.alt ? 44 : 36, bg: 'card' })
+  ], { height: l.kind !== 'realtime' && l.note || l.alt || l.missing ? 44 : 36, bg: 'card' })
 }
 
 function renderResult (table, env, state, reload) {
@@ -2679,8 +2705,8 @@ module.exports = { runApp, render, savePlaceFromText }
 // (실시간/추정/막차 글자, 화살표 + "추워요" 같은 글자). 이모지 없음, 아이콘은 SVG.
 //
 // 화면과 스크립트 사이: 누를 수 있는 곳에 data-a="동작" 을 달고,
-// evaluateJavaScript(…, true) 로 첫 누름을 기다렸다가 completion(동작) 으로 받는다.
-// 동작을 처리한 뒤에는 화면 전체를 다시 그린다(loadHTML) → 페이지마다 기다림은 한 번.
+// evaluateJavaScript(…, true) 로 누름을 기다렸다가 completion(동작) 으로 받는다.
+// 화면은 처음 한 번만 loadHTML, 그다음은 본문만 바꾼다(__render). 판 번호(data-ver)로 옛 화면에 기다림이 붙지 않게.
 // 키·좌표는 화면에 넣지 않는다 (정류장·역 이름, 시각만).
 //
 // 문서: https://scriptable.app/docs/reference/webview
@@ -2716,7 +2742,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system
 .seg b.on{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12)}
 .ib{width:40px;height:40px;border-radius:12px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--sub)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px}
-.card[data-a]:active,.row[data-a]:active,.ib:active,.btn:active{opacity:.55}
+.card[data-a]:active,.row[data-a]:active,.ib:active,.btn:active,.busy{opacity:.55}
 .h{font-size:13px;font-weight:600;color:var(--accent);margin:0 0 6px;display:flex;justify-content:space-between;align-items:center}
 .h small{font-weight:400;color:var(--sub)}
 .big{font-size:30px;font-weight:700;letter-spacing:-.5px;line-height:1.1}
@@ -2754,6 +2780,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system
 
 // 남은 시간 표시를 1분마다 갱신 (화면을 다시 그리지 않아도)
 const PAGE_JS = `
+window.__render=function(h,v){document.getElementById('root').innerHTML=h;document.body.setAttribute('data-ver',String(v));window.__q=null;tick()};
+document.addEventListener('click',function(e){var el=e.target.closest('[data-a]');if(!el)return;var a=el.getAttribute('data-a');el.classList.add('busy');if(window.__cb){var cb=window.__cb;window.__cb=null;cb(a)}else if(!window.__q){window.__q=a}});
 function tick(){var n=Date.now();document.querySelectorAll('[data-leave]').forEach(function(el){var m=Math.round((+el.dataset.leave-n)/60000);var b=el.querySelector('b');if(m>=1){b.textContent=m+'분 후';el.classList.toggle('hot',m<5)}else{b.textContent='지금';el.classList.add('hot')}})}
 tick();setInterval(tick,15000);
 `
@@ -2769,7 +2797,8 @@ function legHTML (l) {
   const kind = R.kindLabel(l)
   const est = l.kind !== 'realtime'
   return `<div class="leg">${badge(l)}<span class="st${est ? ' est' : ''}">${esc(l.from)}</span><span class="t${est ? ' est' : ''}">${hm(l.boardAt)}</span><span class="k ${KIND_CLASS[kind]}">${kind}</span></div>` +
-    (l.alt ? `<div class="alt">다음 ${esc(l.alt.name)} ${hm(l.alt.at)}</div>` : est && l.note ? `<div class="alt">${esc(l.note)}</div>` : '')
+    (l.alt ? `<div class="alt">다음 ${esc(l.alt.name)} ${hm(l.alt.at)}</div>` : est && l.note ? `<div class="alt">${esc(l.note)}</div>` : '') +
+    (l.missing ? `<div class="alt caution">${esc(l.missing.join('·'))} 도착정보 없음 (이 정류장 번호에 없음)</div>` : '')
 }
 
 function routeCard (ch, i, nowMs) {
@@ -2832,12 +2861,12 @@ ${state.last ? `<div class="tiny" style="margin-top:10px;white-space:pre-line">$
 }
 
 /**
- * 홈 화면 HTML (순수 함수)
+ * 홈 화면 본문 (순수 함수) — 처음엔 homeHTML 로 통째로, 그다음부터는 __render 로 본문만 바꾼다
  * @param {object} state { dir, section, result, loading, weather, last }
  * @param {object} settings
  * @param {number} nowMs
  */
-function homeHTML (state, settings, nowMs) {
+function homeBody (state, settings, nowMs) {
   const res = state.result
   const parts = []
   parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
@@ -2855,33 +2884,56 @@ function homeHTML (state, settings, nowMs) {
   else parts.push(...routes, wx)
   parts.push(mineCard(settings, state.dir, state))
   parts.push('<div class="foot">경로 카드를 누르면 내 경로 지정·카카오맵<br>실시간: 버스·지하철 도착 정보 · 추정: 카카오 소요시간 기준</div>')
-  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><meta name="color-scheme" content="light dark"><style>${CSS}</style></head><body>${parts.join('\n')}<script>${PAGE_JS}</script></body></html>`
+  return parts.join('\n')
 }
 
-// 첫 누름을 기다렸다가 동작 이름을 돌려준다 (페이지마다 한 번)
-const WAIT_JS = `
-document.addEventListener('click', function (e) {
-  var el = e.target.closest('[data-a]');
-  if (!el || window.__sent) return;
-  window.__sent = true;
-  el.style.opacity = '0.5';
-  completion(el.getAttribute('data-a'));
-});
-`
+/** 홈 화면 HTML 전체 (처음 한 번) */
+function homeHTML (state, settings, nowMs, ver = 0) {
+  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><meta name="color-scheme" content="light dark"><style>${CSS}</style></head><body data-ver="${ver}"><div id="root">${homeBody(state, settings, nowMs)}</div><script>${PAGE_JS}</script></body></html>`
+}
+
+/**
+ * 누름 기다리기 (페이지 쪽은 PAGE_JS 의 클릭 처리).
+ * - 화면 판(ver)이 기대와 다르면 바로 '__retry' (아직 새 본문이 안 들어간 경우)
+ * - 기다리는 동안 이미 누른 게 있으면 그것을 바로 돌려준다
+ * - 흐리게 해 둔 곳(취소한 메뉴 등)은 원래대로
+ */
+const waitJS = ver => `(function(){var b=document.body;if(!b||b.getAttribute('data-ver')!=='${ver}'||!window.__render){completion('__retry');return}
+document.querySelectorAll('.busy').forEach(function(x){x.classList.remove('busy')});
+if(window.__q){var a=window.__q;window.__q=null;completion(a);return}
+window.__cb=completion})()`
+
+const pause = ms => new Promise(resolve => typeof Timer !== 'undefined' ? Timer.schedule(ms, false, resolve) : setTimeout(resolve, ms))
 
 /**
  * 홈 화면 실행 (Scriptable). 화면을 닫으면 끝난다.
- * @param {object} env
- * @param {object} act { load(state), weather(), choice(state, i), bus(state, i), pickAll(state), notify(dir), kakao(dir), unpin(dir), settings(dir) } — 모두 app.js 에서
+ * 화면은 처음 한 번만 loadHTML 하고, 그다음은 본문만 바꾼다(evaluateJavaScript → __render).
+ * 페이지를 새로 불러오지 않으므로 "불러오는 중에 누름 기다리기가 옛 페이지에 붙는" 문제가 없다.
+ * @param {object} act app.js homeActions
  */
 async function runHome (env, act, dir, section) {
   const state = { section: section === 'weather' ? 'weather' : 'route', dir, result: null, loading: true, weather: null, last: null }
   const wv = new WebView()
-  const draw = () => wv.loadHTML(homeHTML(state, env.settings(), Date.now()))
-  await draw()
+  let ver = 0
+  await wv.loadHTML(homeHTML(state, env.settings(), Date.now(), ver))
   let closed = false
   const shown = wv.present(true).then(() => { closed = true; return 'close' })
-  const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String(e && e.message || e) } })
+  const draw = async () => {
+    ver++
+    const js = `__render(${JSON.stringify(homeBody(state, env.settings(), Date.now()))}, ${ver})`
+    await wv.evaluateJavaScript(js).catch(() => null)
+  }
+  const waitTap = async () => {
+    for (let n = 0; n < 30; n++) {
+      if (closed) return 'close'
+      const a = await Promise.race([shown, wv.evaluateJavaScript(waitJS(ver), true).catch(() => '__retry')])
+      if (a !== '__retry') return a
+      await pause(200)
+      await draw()
+    }
+    return 'close'
+  }
+  const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String((e && e.message) || e) } })
   const loadRoute = async () => {
     state.loading = true
     await draw()
@@ -2892,7 +2944,7 @@ async function runHome (env, act, dir, section) {
   for (;;) {
     if (closed) break
     await draw()
-    const a = await Promise.race([shown, wv.evaluateJavaScript(WAIT_JS, true).catch(() => 'close')])
+    const a = await waitTap()
     if (a === 'close' || closed) break
     const [name, arg] = String(a).split(':')
     if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute() } } else if (name === 'refresh') await loadRoute()
@@ -2902,7 +2954,7 @@ async function runHome (env, act, dir, section) {
   }
 }
 
-module.exports = { homeHTML, runHome, esc, WAIT_JS }
+module.exports = { homeHTML, homeBody, runHome, esc, waitJS }
 
   },
   "ui/kit": function (module, exports, require) {
@@ -3157,10 +3209,10 @@ function legRow (w, l, withAlt) {
   tag.size = new Size(30, 0)
   tag.addSpacer()
   text(tag, kind, 10, 'semibold', KIND_TONE[kind])
-  if (withAlt && l.alt) {
+  if (withAlt && (l.alt || l.missing)) {
     const a = w.addStack()
     a.setPadding(0, 2, 0, 0)
-    text(a, `다음 ${l.alt.name} ${hm(l.alt.at)}`, 11, null, 'sub')
+    text(a, l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : `${l.missing.join('·')} 도착정보 없음`, 11, null, 'sub')
   }
   return row
 }
