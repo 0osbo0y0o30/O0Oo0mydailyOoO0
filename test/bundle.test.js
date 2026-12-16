@@ -45,7 +45,7 @@ function apiResponse (url) {
   return null
 }
 
-function makeEnv ({ mode, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+function makeEnv ({ mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
   const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
@@ -119,7 +119,7 @@ function makeEnv ({ mode, libDir, shortcutParameter, widgetParameter, query, net
       current: async () => ({ latitude: 37.5, longitude: 127.0 }),
       reverseGeocode: async () => [{ locality: '어느구', subLocality: '어느동' }]
     },
-    config: { runsInWidget: mode === 'widget', runsInApp: mode === 'app', widgetFamily: mode === 'widget' ? 'large' : null },
+    config: { runsInWidget: mode === 'widget', runsInApp: mode === 'app' || !!inApp, widgetFamily: mode === 'widget' ? 'large' : null },
     args: { queryParameters: query || {}, shortcutParameter: shortcutParameter || null, widgetParameter: widgetParameter || null, urls: [], plainTexts: [] },
     Keychain: {
       contains: k => Object.prototype.hasOwnProperty.call(keys, k),
@@ -276,4 +276,17 @@ test('앱: 처음 실행 (키·장소 없음)', async () => {
   assert.match(text, /집\n미지정/)
   assert.match(text, /서울 실시간 지하철 인증키\n[^\n]*\n없음/)
   assert.equal(e.out.requests.length, 0)
+})
+
+test('단축어 Run Script 는 앱 안에서 실행돼도(runsInApp) 앱 화면 대신 알림만', async () => {
+  const e = makeEnv({ mode: 'shortcut', inApp: true, shortcutParameter: '출근 force', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await e.run()
+  assert.equal(e.out.table, null) // 앱 화면을 띄우지 않음
+  assert.equal(e.out.notifications.length, 1)
+  assert.match(e.out.notifications[0].title, /^출근 · /)
+  // "자동" 도 단축어 실행으로 본다
+  const a = makeEnv({ mode: 'shortcut', inApp: true, shortcutParameter: '자동 force', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await a.run()
+  assert.equal(a.out.table, null)
+  assert.equal(a.out.notifications.length, 1)
 })

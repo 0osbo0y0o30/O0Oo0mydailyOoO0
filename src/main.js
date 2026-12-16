@@ -10,7 +10,8 @@
 //
 // 실행 위치별 분기
 //   단축어(자동화)  → 출근·퇴근 경로를 실시간으로 계산해 아이폰 알림 1개
-//                    입력: "출근" / "퇴근" (없으면 14시 전 출근, 후 퇴근), "force" 면 주말·공휴일에도
+//                    Parameter 필수: "출근" / "퇴근" / "자동"(14시 전 출근, 후 퇴근), "force" 를 더하면 주말·공휴일에도
+//                    (Parameter 가 비어 있으면 앱 실행과 구분할 수 없어 앱 화면이 열린다)
 //   위젯           → 그 방향의 "내 경로" 하나 (위젯 Parameter 에 "출근"/"퇴근" 고정 가능)
 //   공유 시트       → 지도 앱 장소 링크를 집·회사로 저장
 //   앱             → 경로 비교(내 경로·추천·최단), 내 경로 지정, 설정
@@ -69,6 +70,17 @@ async function widgetView (store, dir) {
   return v
 }
 
+/**
+ * 단축어 "Run Script" 로 실행됐는지. 단축어 동작은 Scriptable 앱 안에서 실행되므로 config.runsInApp 이
+ * true 가 된다(공식 문서: "Shortcut actions run in the Scriptable app process"). 그래서 Parameter 로 구분한다.
+ */
+function fromShortcut () {
+  const sp = args.shortcutParameter
+  if (sp == null) return false
+  if (typeof sp === 'string') return sp.trim() !== ''
+  return true
+}
+
 function inputText () {
   const q = args.queryParameters || {}
   const sp = args.shortcutParameter
@@ -95,13 +107,13 @@ async function run (ctx) {
 
   // 지도 앱 → 공유 → Run Script(My Daily) 로 받은 장소 링크 → 집·회사로 저장
   const shared = [...(args.urls || []), ...(args.plainTexts || [])].join(' ').trim()
-  if (shared && /https?:\/\/|\d+\.\d+\s*,\s*\d+\.\d+/.test(shared) && !config.runsInApp) {
+  if (shared && /https?:\/\/|\d+\.\d+\s*,\s*\d+\.\d+/.test(shared) && !config.runsInApp && !fromShortcut()) {
     const i = await K.choose('My Daily 장소로 저장', ['집으로 저장', '회사로 저장'], shared.slice(0, 120))
     if (i >= 0 && await savePlaceFromText(env, i === 0 ? 'home' : 'work', shared)) await K.notice('저장했어요')
     return
   }
 
-  if (config.runsInApp) {
+  if (config.runsInApp && !fromShortcut()) {
     // 공휴일 목록은 앱에서만 갱신 (단축어 실행은 가볍게)
     F.loadHolidays({ store, now: new Date(), allowFetch: true }).catch(() => null)
     await runApp({

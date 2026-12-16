@@ -204,3 +204,13 @@
 - 단축어 실행의 요청 시간 제한 7초.
 - 카카오 응답의 경로 좌표를 구간별 첫 점만 남기고 버린 뒤 해석 → 메모리 절약(단축어·위젯 실행은 메모리 제한이 작음).
 - 환승역 도착이 실시간 목록(보통 2대)보다 늦으면, 보이는 열차 간격으로 이어서 추정("배차 간격 추정").
+
+## 13. 단축어 실행 판별 (0.4.2, 2026-12-16)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 단축어 Run Script 의 실행 위치 | 공식 확인 + **기기 확인 완료** | "Shortcut actions run in the Scriptable app process." → `config.runsInApp` 이 true. 0.4.1 까지는 이를 앱 실행으로 보고 앱 화면(UITable)을 열었음 → 단축어가 끝나지 않고 "Another script is running", 화면 멈춤. 사용자 스크린샷으로 확인 | https://scriptable.app/docs/reference/args/ , https://scriptable.app/docs/reference/config/ |
+| `args.shortcutParameter` | 공식 확인 | 단축어에서 넘긴 입력(텍스트·목록·사전·파일) | https://scriptable.app/docs/reference/args/ |
+
+→ 0.4.2: Parameter 가 있으면(비어 있지 않으면) 단축어 실행으로 보고 알림만 보낸다. Parameter 를 **필수**로 안내(`출근`/`퇴근`/`자동`).
+- 앱 화면의 실시간(스크린샷): 버스 첫 구간은 실시간, 지하철 환승역은 "배차 간격 추정"·"다음 차 정보 없음" 으로 표시됨 → 0.4.1 추정 방식 동작 확인
