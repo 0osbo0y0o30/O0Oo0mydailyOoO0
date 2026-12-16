@@ -91,22 +91,26 @@ function makeEnv ({ family, oldScriptable, mode, inApp, libDir, shortcutParamete
     async presentAlert () { out.alerts.push(this.title + ': ' + (this.message || '')); return 0 }
     async presentSheet () { return sheet.length ? sheet.shift() : -1 }
   }
+  // 위젯 요소: 스택마다 한 줄(row)에 글자를 모은다. 날짜(카운트다운)는 [타이머 HH:MM]
+  function makeStack (w, row) {
+    return {
+      addText (t) { row.push(t); return {} },
+      addImage (img) { w.symbols.push(img.name); return {} },
+      addDate (d) { row.push('[타이머 ' + d.toISOString().slice(11, 16) + ']'); w.dates.push(d); return { applyTimerStyle () {}, applyRelativeStyle () {}, rightAlignText () {}, leftAlignText () {} } },
+      addStack () { const st = makeStack(w, row); w.stacks.push(st); return st },
+      addSpacer () {},
+      centerAlignContent () {},
+      layoutVertically () {},
+      layoutHorizontally () {},
+      setPadding () {},
+      ...(oldScriptable ? {} : { addRefreshButton (title) { w.refreshButton = title; row.push('[' + title + ']') } })
+    }
+  }
   class ListWidget {
-    constructor () { this.texts = []; this.symbols = []; out.widget = this }
+    constructor () { this.texts = []; this.symbols = []; this.dates = []; this.stacks = []; out.widget = this }
     addText (t) { this.texts.push(t); return {} }
     addSpacer () {}
-    addStack () {
-      const row = []
-      this.texts.push(row)
-      const w = this
-      return {
-        addText (t) { row.push(t); return {} },
-        addImage (img) { w.symbols.push(img.name); return {} },
-        addSpacer () {},
-        centerAlignContent () {},
-        ...(oldScriptable ? {} : { addRefreshButton (title) { w.refreshButton = title; row.push('[' + title + ']') } })
-      }
-    }
+    addStack () { const row = []; this.texts.push(row); const st = makeStack(this, row); this.stacks.push(st); return st }
   }
   const fm = {
     joinPath: (a, b) => path.join(a, b),
@@ -195,9 +199,15 @@ test('위젯: 내 경로 하나만 실시간으로 (출발 시각·구간)', asy
   assert.match(t, /교통 \d\d:\d\d · 날씨 \d\d:\d\d 조회 \[새로고침\]$/m)
   assert.equal(e.out.widget.refreshButton, '새로고침')
   assert.ok(e.out.widget.symbols.includes('cloud.rain'))
-  assert.match(t, /^\d\d:\d\d 출발$/m)
-  assert.match(t, /버스 5530 · 앞정류장 \d\d:\d\d$/m)
-  assert.match(t, /2호선 · 환승역 \d\d:\d\d$/m) // 실시간 (추정 아님)
+  // 큰 글자 출발 시각 + 카운트다운, 둘째 줄 도착
+  assert.match(t, /^(\d\d:\d\d 출발 출발까지 \[타이머 \d\d:\d\d\]|지금 출발)$/m)
+  assert.match(t, /^\d\d:\d\d 도착$/m)
+  // 구간: [배지] 정류장 시각 상태 (실시간)
+  assert.match(t, /^5530 앞정류장 \d\d:\d\d 실시간$/m)
+  assert.match(t, /^2 환승역 \d\d:\d\d 실시간$/m)
+  // 배지 색: 5530(간선) 파랑, 2호선 초록
+  const bgs = e.out.widget.stacks.map(st => st.backgroundColor && st.backgroundColor.hex).filter(Boolean)
+  assert.deepEqual(bgs, ['#3D5BAB', '#00A84D'])
   assert.doesNotMatch(t, /추천 ·|최단|추천 경로/)
   // 내 경로는 저장된 정류장을 쓰므로 정류장 검색을 하지 않는다
   assert.ok(!e.out.requests.some(r => r.url.includes('getStationByName')))
@@ -273,13 +283,15 @@ test('앱: 내 경로·추천·최단 비교 → 추천을 내 경로로 지정'
   const e = makeEnv({ mode: 'app', libDir: dir, query: { dir: 'toWork' }, sheet: [0] })
   await e.run()
   const text = tableText(e.out.table)
-  assert.match(text, /출근 \(집 → 회사\)/)
-  assert.match(text, /내 경로 · 최단 {2}5530 → 2호선/)
-  assert.match(text, /추천 {2}4호선/)
+  assert.match(text, /^출근  집 → 회사$/m)
+  assert.match(text, /^내 경로 · 최단 · 5530 → 2호선 · \d+분$/m)
+  assert.match(text, /^추천 · 4호선 · \d+분 · 일부 추정$/m)
+  assert.match(text, /^▍버스 5530\n앞정류장\n\d\d:\d\d\n실시간$/m)
+  assert.match(text, /^\d+분 후\n출발까지$/m)
   assert.match(text, /\d\d:\d\d 출발 → \d\d:\d\d 도착/)
   assert.match(text, /카카오 REST API 키\n[^\n]*\n저장됨/)
   noKeys(text)
-  const rec = e.out.table.rows.find(r => r.cells.some(c => /^추천 {2}/.test(c.title)))
+  const rec = e.out.table.rows.find(r => r.cells.some(c => /^추천 · /.test(c.subtitle || '')))
   await rec.onSelect()
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))
   assert.equal(saved.routes.toWork.summary, '4호선')
@@ -351,8 +363,9 @@ test('날씨: 알림에 우산 한 줄, 앱에 날씨 영역, 예보는 30분 �
   assert.equal(a.out.requests.filter(r => r.url.includes('open-meteo')).length, 0) // 캐시 사용
   const text = tableText(a.out.table)
   assert.match(text, /날씨\n집 기준/)
-  assert.match(text, /지금\n체감 -1°/)
-  assert.match(text, /우산\n[^\n]+\n우산 필요/)
+  assert.match(text, /^2° 비\n지금 · 체감 -1°/m)
+  assert.match(text, /^우산 필요\n[^\n]*우산 필요/m)
+  assert.match(text, /^(오늘 아침 7:30\n2°\n어제 9°\n-7° 낮음|내일 아침 7:30\n2°\n오늘 2°\n0° 비슷)$/m) // 19:30 이후엔 내일 기준
   assert.match(text, /추천\n/)
   assert.match(text, /어제 값은 관측이 아닌 모델값/)
 })
@@ -388,7 +401,7 @@ test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은
   await T.run()
   const tt = widgetText(T.out.widget)
   assert.match(tt, /^2° 비 · /m)
-  assert.match(tt, /^아침 7:30 {2}2° \((어제 9°\) {2}-7°|오늘 2°\))$/m)
+  assert.match(tt, /^아침 7:30 2° (어제 9° \(-7°\)|오늘 2°)$/m)
   const S = makeEnv({ family: 'small', mode: 'widget', widgetParameter: '출근', libDir: set() })
   await S.run()
   assert.equal(S.out.widget.refreshButton, '갱신')

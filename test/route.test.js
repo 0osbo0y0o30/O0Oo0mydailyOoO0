@@ -157,3 +157,19 @@ test('환승역: 실시간 목록보다 늦게 도착하면 배차 간격으로 
   assert.equal(R.projectByHeadway([{ at: 0 }, { at: 60000 }], 1e6), null) // 간격이 너무 짧음
   assert.equal(R.projectByHeadway([{ at: 0 }, { at: 600000, last: true }], 1e7), null) // 막차
 })
+
+test('노선 배지: 지하철 공식색, 버스 유형색 (유형 글자 → 번호 규칙)', () => {
+  assert.deepEqual(R.lineStyle({ type: 'SUBWAY', name: '2호선' }), { label: '2', color: '#00A84D' })
+  assert.deepEqual(R.lineStyle({ type: 'SUBWAY', name: '신분당선' }), { label: '신분당', color: '#D4003B' })
+  assert.equal(R.lineStyle({ type: 'SUBWAY', name: '어딘가선' }).color, '#6B7A8F')
+  assert.equal(R.busKind('5530', '간선'), 'trunk')
+  assert.equal(R.busKind('100', ''), 'trunk')
+  assert.equal(R.busKind('9401', ''), 'express')
+  assert.equal(R.busKind('3000', ''), 'branch')
+  assert.equal(R.busKind('가나01', ''), 'branch')
+  assert.equal(R.busKind('M5107', ''), 'express')
+  assert.deepEqual(R.lineStyle({ type: 'BUS', name: '5530·3', vtype: '' }), { label: '5530·3', color: '#53B332' })
+  assert.equal(R.kindLabel({ kind: 'realtime' }), '실시간')
+  assert.equal(R.kindLabel({ kind: 'realtime', last: true }), '막차')
+  assert.equal(R.kindLabel({ kind: 'estimated' }), '추정')
+})
