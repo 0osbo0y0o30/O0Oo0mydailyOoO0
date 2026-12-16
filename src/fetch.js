@@ -86,6 +86,40 @@ function needKey (name = 'dataGoKr') {
 
 const clean = e => Sec.safeMessage(e).replace(/^Error:\s*/, '')
 
+// ── 경기 버스: 활용신청을 안 했으면 검색을 건너뛴다 ──
+// 신청·인증 오류가 나면 7일 동안 경기 검색을 하지 않는다(호출 수 절약). 연결 테스트가 성공하면 바로 다시 쓴다.
+const GG_OFF_MS = 7 * 86400000
+const isAuthError = msg => /활용신청|등록되지 않은 인증키|SERVICE_ACCESS_DENIED|SERVICE_KEY_IS_NOT_REGISTERED/.test(String(msg))
+function ggAllowed (store) {
+  const a = store.loadApis ? store.loadApis() : null
+  return !(a && a.ggOff && Date.now() - a.ggOff.at < GG_OFF_MS)
+}
+function ggResult (store, error) {
+  if (!store.loadApis) return
+  const a = store.loadApis() || {}
+  if (error && isAuthError(error)) { a.ggOff = { at: Date.now(), reason: String(error).slice(0, 80) }; store.saveApis(a) } else if (!error && a.ggOff) { delete a.ggOff; store.saveApis(a) }
+}
+
+// ── 실시간 도착 1분 공유 ──
+// 같은 정류장·역을 위젯 여러 개가 몇 초 간격으로 부르지 않게, 받은 도착 정보(받은 시각 포함)를 1분 동안만 기기에 둔다.
+// 화면의 시각은 받은 시각 기준으로 계산하므로 다시 써도 시각이 밀리지 않는다. 1분 지난 것은 버린다.
+const LIVE_MS = 60000
+function liveCache (store) {
+  const now = Date.now()
+  const raw = (store.loadLive && store.loadLive()) || {}
+  const data = {}
+  for (const k of Object.keys(raw)) if (raw[k] && now - raw[k].at >= 0 && now - raw[k].at < LIVE_MS) data[k] = raw[k]
+  let dirty = Object.keys(raw).length !== Object.keys(data).length
+  return {
+    get: k => data[k] ? data[k].v : null,
+    put: (k, v) => { data[k] = { at: Date.now(), v }; dirty = true },
+    save: () => { if (dirty && store.saveLive) store.saveLive(data) }
+  }
+}
+
+// 탈 때까지 이보다 많이 남은 구간은 실시간을 부르지 않는다 (실시간은 보통 다음 차 2대 정도라 어차피 추정이 됨)
+const REALTIME_AHEAD_MIN = { SUBWAY: 20, BUS: 30 }
+
 /**
  * 현재 위치 (정류장 검색 정렬, 출퇴근 중 판단·지금 위치에서 경로에만 사용. 저장하지 않음)
  * accuracy: 수평 정확도(m), 모르면 null
@@ -115,11 +149,13 @@ async function searchBusStops (store, name, near, limit = 20) {
       return []
     }
   }
+  const gg = ggAllowed(store)
   const [a, b] = await Promise.all([
     run('seoulBus', B.seoulSearchUrl(key, name), B.parseSeoulStations),
-    run('ggBus', B.ggSearchUrl(key, name), B.parseGgStations)
+    gg ? run('ggBus', B.ggSearchUrl(key, name), B.parseGgStations) : []
   ])
   guard.save()
+  if (gg) ggResult(store, errors.find(e => e.startsWith('경기: ')) || null)
   // 경기 버스 API 를 신청하지 않은 경우: 서울에서 찾았으면 경기 오류는 보여 주지 않는다
   if (a.length) for (let i = errors.length - 1; i >= 0; i--) if (errors[i].startsWith('경기: ')) errors.splice(i, 1)
   const all = [...a, ...b].map(s => ({ ...s, distance: near ? distanceM(near, s) : null }))
@@ -158,6 +194,9 @@ async function testKey (store, name) {
     const year = Number(seoulDateKey(new Date()).slice(0, 4))
     await t('서울 버스', 'seoulBus', async () => `정류장 ${B.parseSeoulStations(await http(B.seoulSearchUrl(key, '서울역'))).length}곳 검색됨`)
     await t('경기 버스', 'ggBus', async () => `정류장 ${B.parseGgStations(await http(B.ggSearchUrl(key, '수원역'))).length}곳 검색됨`)
+    const g = results[results.length - 1]
+    ggResult(store, g.ok ? null : g.message)
+    if (!g.ok && isAuthError(g.message)) g.message += ' → 경기 정류장 검색은 건너뛰어요 (서울만 쓰면 괜찮아요)'
     await t('공휴일(특일정보)', 'holiday', async () => `${year}년 공휴일 ${Object.keys(H.parseRestDe(await http(H.restDeUrl(key, year)))).length}일`)
   }
   guard.save()
@@ -222,6 +261,16 @@ function createSession (store, timeoutS = 12) {
   const keys = { kakao: Sec.get('kakao'), seoulSubway: Sec.get('seoulSubway'), dataGoKr: Sec.get('dataGoKr') }
   const memo = new Map()
   const once = (k, fn) => { if (!memo.has(k)) memo.set(k, fn()); return memo.get(k) }
+  const live = liveCache(store)
+  const gg = ggAllowed(store)
+  // 1분 안에 받은 실시간이 있으면 그것을 (호출 수에 안 셈), 없으면 받아서 1분 동안 둔다
+  const shared = async (k, fn) => {
+    const hit = live.get(k)
+    if (hit) return hit
+    const v = await fn()
+    live.put(k, v)
+    return v
+  }
 
   async function routes (from, to) {
     if (!keys.kakao) throw new Error('카카오 키 없음')
@@ -239,13 +288,19 @@ function createSession (store, timeoutS = 12) {
       const q = String(name).replace(/\.\S*$/, '').slice(0, 20)
       const found = []
       const errs = []
-      await Promise.all([
-        ['seoulBus', B.seoulSearchUrl(keys.dataGoKr, q), B.parseSeoulStations],
-        ['ggBus', B.ggSearchUrl(keys.dataGoKr, q), B.parseGgStations]
-      ].map(async ([api, url, parse]) => {
-        try { guard.take(api); found.push(...parse(await http(url, { timeoutS }))) } catch (e) { errs.push(clean(e)) }
+      const apis = [['seoulBus', B.seoulSearchUrl(keys.dataGoKr, q), B.parseSeoulStations]]
+      if (gg) apis.push(['ggBus', B.ggSearchUrl(keys.dataGoKr, q), B.parseGgStations])
+      await Promise.all(apis.map(async ([api, url, parse]) => {
+        try {
+          guard.take(api)
+          found.push(...parse(await http(url, { timeoutS })))
+          if (api === 'ggBus') ggResult(store, null)
+        } catch (e) {
+          errs.push(clean(e))
+          if (api === 'ggBus') ggResult(store, clean(e))
+        }
       }))
-      if (!found.length && errs.length === 2) throw new Error(errs[0])
+      if (!found.length && errs.length === apis.length) throw new Error(errs[0])
       const list = found.map(s => ({ ...s, d: near ? distanceM(near, s) : null }))
         .filter(s => s.d == null || s.d < 300)
         .sort((a, b) => (sameName(b.name, name) - sameName(a.name, name)) || ((a.d == null ? 1e9 : a.d) - (b.d == null ? 1e9 : b.d)))
@@ -255,7 +310,8 @@ function createSession (store, timeoutS = 12) {
   }
 
   function busArrivals (stop) {
-    return once('bus:' + stop.provider + ':' + stop.id, async () => {
+    const k = 'bus:' + stop.provider + ':' + stop.id
+    return once(k, () => shared(k, async () => {
       if (!keys.dataGoKr) throw new Error('공공데이터포털 키 없음')
       if (stop.provider === 'seoul') {
         guard.take('seoulBus')
@@ -263,27 +319,42 @@ function createSession (store, timeoutS = 12) {
       }
       guard.take('ggBus')
       return { arrivals: B.parseGgArrivals(await http(B.ggArrivalUrl(keys.dataGoKr, stop.id), { timeoutS })), fetchedAt: Date.now() }
-    })
+    }))
   }
 
+  /** → { trains, fetchedAt } (도착까지 초는 fetchedAt 기준) */
   function subwayArrivals (station) {
-    return once('sub:' + Sub.stationQueryName(station), async () => {
+    const k = 'sub:' + Sub.stationQueryName(station)
+    return once(k, () => shared(k, async () => {
       if (!keys.seoulSubway) throw new Error('지하철 키 없음')
       guard.take('subway')
-      const r = Sub.parseArrivals(await http(Sub.arrivalUrl(keys.seoulSubway, station), { timeoutS }), Date.now())
+      const fetchedAt = Date.now()
+      const r = Sub.parseArrivals(await http(Sub.arrivalUrl(keys.seoulSubway, station), { timeoutS }), fetchedAt)
       if (!r.ok) throw new Error(r.notCovered ? '서울시 밖 역은 실시간 미제공' : r.error)
-      return r.trains
-    })
+      return { trains: r.trains, fetchedAt }
+    }))
   }
 
   /** 경로의 탑승 구간별 실시간 → [{ ok, times, error }] (pinned 가 있으면 저장된 정류장·노선 사용) */
   async function legRealtime (route, pinned) {
+    // 구간마다 지금부터 탈 때까지(카카오 소요시간 기준) 몇 분인지
+    const ahead = []
+    let sec = 0
+    for (const st of route.steps || []) {
+      if (st.type === 'BUS' || st.type === 'SUBWAY') ahead.push(sec / 60)
+      sec += st.sec || 0
+    }
     return Promise.all(route.legs.map(async (leg, i) => {
       const saved = pinned && pinned.legs[i]
+      // 한참 뒤에 탈 구간은 실시간을 부르지 않는다 (호출 수 절약)
+      const lim = REALTIME_AHEAD_MIN[leg.type]
+      if (lim && ahead[i] != null && ahead[i] > lim) {
+        return { ok: false, times: [], error: `${lim}분 넘게 남아 카카오 시간 기준`, later: true, names: saved && saved.type === 'BUS' ? saved.names : null }
+      }
       try {
         if (leg.type === 'SUBWAY') {
-          const trains = await subwayArrivals(leg.stops[0])
-          return { ok: true, times: R.subwayTimes(trains, leg, Date.now()) }
+          const s = await subwayArrivals(leg.stops[0])
+          return { ok: true, times: R.subwayTimes(s.trains, leg, s.fetchedAt) }
         }
         const stop = (saved && saved.stop) || await findBusStop(leg.stops[0], leg.start)
         if (!stop) throw new Error('정류장을 찾지 못함')
@@ -309,13 +380,14 @@ function createSession (store, timeoutS = 12) {
     return once('routes:' + stop.provider + ':' + stop.id, async () => {
       if (!keys.dataGoKr) throw new Error('공공데이터포털 키 없음')
       if (stop.provider === 'seoul') return (await busArrivals(stop)).arrivals.map(a => ({ route: a.route, dest: a.dest }))
+      if (!gg) throw new Error('경기 버스 API 활용신청이 필요해요')
       guard.take('ggBus')
       return B.parseGgRoutes(await http(B.ggRoutesUrl(keys.dataGoKr, stop.id), { timeoutS }))
     })
   }
   const stopRoutes = async stop => (await stopRouteInfo(stop)).map(r => r.route)
 
-  return { keys, routes, findBusStop, legRealtime, stopRoutes, stopRouteInfo, save: () => guard.save(), usage: () => guard.usage() }
+  return { keys, routes, findBusStop, legRealtime, stopRoutes, stopRouteInfo, save: () => { guard.save(); live.save() }, usage: () => guard.usage() }
 }
 
 /** 방향별 출발·도착 장소 */
