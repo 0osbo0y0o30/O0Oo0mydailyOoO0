@@ -339,7 +339,10 @@ async function evaluate ({ store, settings, dir, detail = 'all', timeoutS = 12 }
     const pinFor = ch => ch.labels.includes('내 경로') ? pinned : null
     const targets = detail === 'main' ? c.list.slice(0, 1) : c.list
     await Promise.all(targets.map(async ch => {
-      ch.plan = R.timeline(ch.route, await ses.legRealtime(ch.route, pinFor(ch)), Date.now())
+      const rt = await ses.legRealtime(ch.route, pinFor(ch))
+      // 버스 구간: 버스마다 소요시간 (카카오 경로 목록에서, 메모리에서만)
+      ch.route.legs.forEach((leg, i) => { if (leg.type === 'BUS' && rt[i]) rt[i].rides = R.busRideSecs(r.routes, leg.stops[0], leg.stops[leg.stops.length - 1]) })
+      ch.plan = R.timeline(ch.route, rt, Date.now())
     }))
     out.list = c.list
     out.ok = true

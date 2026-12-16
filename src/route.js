@@ -156,6 +156,7 @@ function timeline (route, rt, nowMs) {
     let last = false
     let name = legName(step)
     let alt = null
+    let ride = step.sec * 1000
     // 내 경로에 버스를 여러 개 골라 둔 구간: 이름은 고른 버스들, 실시간이면 실제로 탈 버스
     if (r && r.names && r.names.length > 1) name = r.names.slice(0, 2).join('·') + (r.names.length > 2 ? ' 외' : '')
     if (r && r.ok) {
@@ -163,10 +164,18 @@ function timeline (route, rt, nowMs) {
       if (nx) {
         board = Math.max(t, nx.at); kind = 'realtime'; last = nx.last
         if (nx.route) {
-          name = nx.route
-          // 같은 정류장의 다른 고른 버스 중 다음 차 (예: 다음 200 22:46)
-          const o = r.times.find(x => x.at > nx.at - 30000 && x.route && normRoute(x.route) !== normRoute(nx.route))
-          if (o) alt = { name: o.route, at: Math.max(t, o.at) }
+          // 고른 버스가 여럿이면 버스마다 (탈 시각 + 그 버스 소요시간) → 먼저 "도착하는" 버스를 탄다.
+          // 소요시간은 카카오 경로 목록에서 같은 구간의 그 버스(rides), 없으면 이 경로의 소요시간
+          const rideOf = n => ((r.rides || {})[normRoute(n)] || step.sec) * 1000
+          const firsts = []
+          for (const x of r.times) if (x.at >= t - 30000 && x.route && !firsts.some(f => normRoute(f.route) === normRoute(x.route))) firsts.push(x)
+          const opts = firsts.map(x => ({ x, board: Math.max(t, x.at), end: Math.max(t, x.at) + rideOf(x.route) })).sort((a, b) => a.end - b.end || a.board - b.board)
+          const best = opts[0]
+          board = best.board; last = best.x.last; ride = rideOf(best.x.route)
+          name = best.x.route
+          // 다른 버스 (예: 다음 200 22:46 → 23:10 도착)
+          const o = opts[1]
+          if (o) alt = { name: o.x.route, at: o.board, endDelta: o.end - best.end }
         }
       } else {
         // 실시간 목록(보통 다음 2대)보다 늦게 도착 → 배차 간격으로 이어서 추정
@@ -179,8 +188,10 @@ function timeline (route, rt, nowMs) {
     if (firstBoard == null) firstBoard = board
     const missing = r && r.ok && Array.isArray(r.missing) && r.missing.length ? r.missing : null
     legs.push({ type: step.type, name, alt, missing, vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
-    t = board + step.sec * 1000
+    t = board + ride
   }
+  // 다른 버스를 탔을 때 도착 시각 (뒤 구간은 같다고 보고 차이만큼 이동 → 추정)
+  for (const l of legs) if (l.alt && l.alt.endDelta != null) l.alt.arriveAt = t + l.alt.endDelta
   const firstRealtime = !!legs[0] && legs[0].kind === 'realtime'
   return {
     leaveBy: firstRealtime ? firstBoard - walkBefore : nowMs,
@@ -205,7 +216,27 @@ function headline (plan, nowMs) {
 function legLine (l) {
   const what = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   const tag = l.kind === 'realtime' ? (l.last ? ' 막차' : '') : ' 추정'
-  return `${what} · ${l.from} ${hm(l.boardAt)}${tag}` + (l.alt ? ` (다음 ${l.alt.name} ${hm(l.alt.at)})` : '')
+  return `${what} · ${l.from} ${hm(l.boardAt)}${tag}` + (l.alt ? ` (${altText(l.alt)})` : '')
+}
+
+/** 다른 버스 한 줄: "다음 200 22:46 → 23:10 도착" */
+function altText (alt) {
+  return `다음 ${alt.name} ${hm(alt.at)}` + (alt.arriveAt ? ` → ${hm(alt.arriveAt)} 도착` : '')
+}
+
+/** 카카오 경로 목록에서 같은 탑승·하차 정류장 버스 구간의 버스별 소요시간(초) { 정규화 이름: 초 } */
+function busRideSecs (routes, from, to) {
+  const out = {}
+  for (const r of routes || []) {
+    for (const l of r.legs || []) {
+      if (l.type !== 'BUS' || !sameName(l.stops[0], from) || !sameName(l.stops[l.stops.length - 1], to)) continue
+      for (const v of l.vehicles) {
+        const k = normRoute(v.name)
+        if (k && l.sec > 0 && (!out[k] || l.sec < out[k])) out[k] = l.sec
+      }
+    }
+  }
+  return out
 }
 
 /**
@@ -340,4 +371,4 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { altText, busRideSecs, legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }

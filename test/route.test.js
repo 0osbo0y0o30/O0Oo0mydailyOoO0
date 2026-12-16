@@ -192,8 +192,10 @@ test('버스 여러 개: 먼저 오는 버스를 타고, 다른 버스의 다음
   const p = R.timeline(route, rt, NOW)
   assert.equal(p.legs[0].name, '100')
   assert.equal(p.legs[0].boardAt, NOW + 4 * 60000)
-  assert.deepEqual(p.legs[0].alt, { name: '200', at: NOW + 9 * 60000 })
-  assert.match(R.legLine(p.legs[0]), /^버스 100 · 가 \d\d:\d\d \(다음 200 \d\d:\d\d\)$/)
+  assert.equal(p.legs[0].alt.name, '200')
+  assert.equal(p.legs[0].alt.at, NOW + 9 * 60000)
+  assert.equal(p.legs[0].alt.arriveAt, p.arriveAt + 5 * 60000)
+  assert.match(R.legLine(p.legs[0]), /^버스 100 · 가 \d\d:\d\d \(다음 200 \d\d:\d\d → \d\d:\d\d 도착\)$/)
   // 실시간이 없으면 고른 버스들 이름
   const q = R.timeline(route, [{ ok: false, error: 'x', names: ['100', '200'], times: [] }], NOW)
   assert.equal(q.legs[0].name, '100·200')
@@ -223,4 +225,23 @@ test('같은 정류장 묶기: 저장·정리·해제', () => {
   assert.equal(p.summary, '100 → 2호선')
   assert.deepEqual(R.setLegNames(p, 0, ['100', '200']).legs[0].extraStops, [s]) // 버스 고르기에도 유지
   assert.equal(R.setLegStops(p, 0, []).legs[0].extraStops, undefined)
+})
+
+test('버스 여러 개: 버스마다 소요시간이 다르면 먼저 "도착하는" 버스를 탄다', () => {
+  const NOW = Date.UTC(2026, 11, 16, 0, 0)
+  const route = { steps: [{ type: 'BUS', sec: 600, stops: ['가', '나'], vehicles: [{ name: '100' }] }, { type: 'WALKING', sec: 60 }], legs: [] }
+  // 100: 1분 뒤 타서 20분, 200: 3분 뒤 타서 5분 → 200 이 먼저 도착
+  const rt = [{ ok: true, names: ['100', '200'], rides: { 100: 1200, 200: 300 }, times: [{ at: NOW + 60000, route: '100' }, { at: NOW + 3 * 60000, route: '200' }] }]
+  const p = R.timeline(route, rt, NOW)
+  assert.equal(p.legs[0].name, '200')
+  assert.equal(p.arriveAt, NOW + (3 + 5 + 1) * 60000)
+  assert.equal(p.legs[0].alt.name, '100')
+  assert.equal(p.legs[0].alt.arriveAt, NOW + (1 + 20 + 1) * 60000)
+  // 소요시간: 카카오 경로 목록에서 같은 구간의 버스별
+  const routes = [
+    { legs: [{ type: 'BUS', sec: 300, stops: ['가', '나'], vehicles: [{ name: '200' }] }] },
+    { legs: [{ type: 'BUS', sec: 1200, stops: ['가', '중간', '나'], vehicles: [{ name: '100' }, { name: '300' }] }] },
+    { legs: [{ type: 'BUS', sec: 900, stops: ['다른', '나'], vehicles: [{ name: '400' }] }] }
+  ]
+  assert.deepEqual(R.busRideSecs(routes, '가', '나'), { 200: 300, 100: 1200, 300: 1200 })
 })

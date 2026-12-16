@@ -1,4 +1,4 @@
-// My Daily 0.7.2 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.7.3 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -395,7 +395,10 @@ async function evaluate ({ store, settings, dir, detail = 'all', timeoutS = 12 }
     const pinFor = ch => ch.labels.includes('내 경로') ? pinned : null
     const targets = detail === 'main' ? c.list.slice(0, 1) : c.list
     await Promise.all(targets.map(async ch => {
-      ch.plan = R.timeline(ch.route, await ses.legRealtime(ch.route, pinFor(ch)), Date.now())
+      const rt = await ses.legRealtime(ch.route, pinFor(ch))
+      // 버스 구간: 버스마다 소요시간 (카카오 경로 목록에서, 메모리에서만)
+      ch.route.legs.forEach((leg, i) => { if (leg.type === 'BUS' && rt[i]) rt[i].rides = R.busRideSecs(r.routes, leg.stops[0], leg.stops[leg.stops.length - 1]) })
+      ch.plan = R.timeline(ch.route, rt, Date.now())
     }))
     out.list = c.list
     out.ok = true
@@ -1116,6 +1119,7 @@ function timeline (route, rt, nowMs) {
     let last = false
     let name = legName(step)
     let alt = null
+    let ride = step.sec * 1000
     // 내 경로에 버스를 여러 개 골라 둔 구간: 이름은 고른 버스들, 실시간이면 실제로 탈 버스
     if (r && r.names && r.names.length > 1) name = r.names.slice(0, 2).join('·') + (r.names.length > 2 ? ' 외' : '')
     if (r && r.ok) {
@@ -1123,10 +1127,18 @@ function timeline (route, rt, nowMs) {
       if (nx) {
         board = Math.max(t, nx.at); kind = 'realtime'; last = nx.last
         if (nx.route) {
-          name = nx.route
-          // 같은 정류장의 다른 고른 버스 중 다음 차 (예: 다음 200 22:46)
-          const o = r.times.find(x => x.at > nx.at - 30000 && x.route && normRoute(x.route) !== normRoute(nx.route))
-          if (o) alt = { name: o.route, at: Math.max(t, o.at) }
+          // 고른 버스가 여럿이면 버스마다 (탈 시각 + 그 버스 소요시간) → 먼저 "도착하는" 버스를 탄다.
+          // 소요시간은 카카오 경로 목록에서 같은 구간의 그 버스(rides), 없으면 이 경로의 소요시간
+          const rideOf = n => ((r.rides || {})[normRoute(n)] || step.sec) * 1000
+          const firsts = []
+          for (const x of r.times) if (x.at >= t - 30000 && x.route && !firsts.some(f => normRoute(f.route) === normRoute(x.route))) firsts.push(x)
+          const opts = firsts.map(x => ({ x, board: Math.max(t, x.at), end: Math.max(t, x.at) + rideOf(x.route) })).sort((a, b) => a.end - b.end || a.board - b.board)
+          const best = opts[0]
+          board = best.board; last = best.x.last; ride = rideOf(best.x.route)
+          name = best.x.route
+          // 다른 버스 (예: 다음 200 22:46 → 23:10 도착)
+          const o = opts[1]
+          if (o) alt = { name: o.x.route, at: o.board, endDelta: o.end - best.end }
         }
       } else {
         // 실시간 목록(보통 다음 2대)보다 늦게 도착 → 배차 간격으로 이어서 추정
@@ -1139,8 +1151,10 @@ function timeline (route, rt, nowMs) {
     if (firstBoard == null) firstBoard = board
     const missing = r && r.ok && Array.isArray(r.missing) && r.missing.length ? r.missing : null
     legs.push({ type: step.type, name, alt, missing, vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
-    t = board + step.sec * 1000
+    t = board + ride
   }
+  // 다른 버스를 탔을 때 도착 시각 (뒤 구간은 같다고 보고 차이만큼 이동 → 추정)
+  for (const l of legs) if (l.alt && l.alt.endDelta != null) l.alt.arriveAt = t + l.alt.endDelta
   const firstRealtime = !!legs[0] && legs[0].kind === 'realtime'
   return {
     leaveBy: firstRealtime ? firstBoard - walkBefore : nowMs,
@@ -1165,7 +1179,27 @@ function headline (plan, nowMs) {
 function legLine (l) {
   const what = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   const tag = l.kind === 'realtime' ? (l.last ? ' 막차' : '') : ' 추정'
-  return `${what} · ${l.from} ${hm(l.boardAt)}${tag}` + (l.alt ? ` (다음 ${l.alt.name} ${hm(l.alt.at)})` : '')
+  return `${what} · ${l.from} ${hm(l.boardAt)}${tag}` + (l.alt ? ` (${altText(l.alt)})` : '')
+}
+
+/** 다른 버스 한 줄: "다음 200 22:46 → 23:10 도착" */
+function altText (alt) {
+  return `다음 ${alt.name} ${hm(alt.at)}` + (alt.arriveAt ? ` → ${hm(alt.arriveAt)} 도착` : '')
+}
+
+/** 카카오 경로 목록에서 같은 탑승·하차 정류장 버스 구간의 버스별 소요시간(초) { 정규화 이름: 초 } */
+function busRideSecs (routes, from, to) {
+  const out = {}
+  for (const r of routes || []) {
+    for (const l of r.legs || []) {
+      if (l.type !== 'BUS' || !sameName(l.stops[0], from) || !sameName(l.stops[l.stops.length - 1], to)) continue
+      for (const v of l.vehicles) {
+        const k = normRoute(v.name)
+        if (k && l.sec > 0 && (!out[k] || l.sec < out[k])) out[k] = l.sec
+      }
+    }
+  }
+  return out
 }
 
 /**
@@ -1300,7 +1334,7 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { altText, busRideSecs, legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
 
   },
   "secrets": function (module, exports, require) {
@@ -2278,7 +2312,7 @@ async function keyMenu (env, name) {
 const U = env => env.ui || K
 
 /**
- * 버스 구간에서 탈 버스 고르기 (여러 개). 고른 버스 중 먼저 오는 차로 계산한다.
+ * 버스 구간에서 탈 버스 고르기 (여러 개). 고른 버스 중 먼저 (목적지에) 도착하는 차로 계산한다.
  * 후보: 지금 고른 것 + 카카오 경로에 나온 같은 정류장 버스 + 정류장을 지나는 모든 노선
  * @returns {Promise<string[]|null>} 취소하면 null
  */
@@ -2293,7 +2327,7 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
   const where = stops.map(s => s.name + (s.no ? ` (${s.no})` : '')).join(', ')
   for (;;) {
     const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}${stopNames.length && !stopNames.includes(n) ? ' · 이 번호 도착정보 없음' : ''}`), '+ 목록에 없는 버스 직접 입력']
-    const msg = `${from} 에서 탈 버스를 모두 고르세요. 고른 버스 중 먼저 오는 차로 계산해요.` +
+    const msg = `${from} 에서 탈 버스를 모두 고르세요. 고른 버스 중 먼저 도착하는 차로 계산해요.` +
       (stop ? `\n조회 정류장: ${where}\n타는 버스가 목록에 없으면 정류장 번호가 다를 수 있어요 → "정류장 바꾸기"나 "같은 정류장 묶기"` : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
     const i = await U(env).choose('탈 버스 고르기', opts, msg)
     if (i < 0) return null
@@ -2359,7 +2393,7 @@ async function busLegMenu (env, state, i) {
     if (j < 0) return
     const s = cand[j]
     save(p => R.setLegStops(p, i, [...extra, { provider: s.provider, id: s.id, name: s.name, no: s.no }]))
-    await U(env).notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 오는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.`)
+    await U(env).notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 도착하는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.`)
   }
 }
 
@@ -2448,7 +2482,7 @@ function legRow (table, l) {
   const name = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   K.cells(table, [
     { text: '▍' + name, size: 14, weight: 'bold', tone: st.color, w: 30 },
-    { text: l.from, size: 14, sub: l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : l.missing ? `${l.missing.join('·')} 도착정보 없음` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
+    { text: l.from, size: 14, sub: l.alt ? R.altText(l.alt) : l.missing ? `${l.missing.join('·')} 도착정보 없음` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
     { text: hm(l.boardAt), size: 15, weight: 'semibold', tone: l.kind === 'realtime' ? 'ink' : 'sub', right: true, w: 14 },
     { text: kind, size: 12, weight: 'semibold', tone: KIND_TONE[kind], right: true, w: 12 }
   ], { height: l.kind !== 'realtime' && l.note || l.alt || l.missing ? 44 : 36, bg: 'card' })
@@ -2543,7 +2577,7 @@ function render (env, table, state) {
       if (leg.type !== 'BUS') return
       const extra = (leg.extraStops || []).length
       K.kv(table, `버스 · ${leg.from}${extra ? ` (+${extra}곳)` : ''}`, leg.names.join(' · ') || '–', {
-        note: (leg.names.length > 1 ? '먼저 오는 차로 계산' : '탈 버스 추가') + (extra ? ' · 묶은 정류장도 같이 조회' : '') + ' · 누르면 메뉴',
+        note: (leg.names.length > 1 ? '먼저 도착하는 차로 계산' : '탈 버스 추가') + (extra ? ' · 묶은 정류장도 같이 조회' : '') + ' · 누르면 메뉴',
         onSelect: run(async () => busLegMenu(env, state, i))
       })
     })
@@ -2814,7 +2848,7 @@ function legHTML (l) {
   const kind = R.kindLabel(l)
   const est = l.kind !== 'realtime'
   return `<div class="leg">${badge(l)}<span class="st${est ? ' est' : ''}">${esc(l.from)}</span><span class="t${est ? ' est' : ''}">${hm(l.boardAt)}</span><span class="k ${KIND_CLASS[kind]}">${kind}</span></div>` +
-    (l.alt ? `<div class="alt">다음 ${esc(l.alt.name)} ${hm(l.alt.at)}</div>` : est && l.note ? `<div class="alt">${esc(l.note)}</div>` : '') +
+    (l.alt ? `<div class="alt">${esc(R.altText(l.alt))}</div>` : est && l.note ? `<div class="alt">${esc(l.note)}</div>` : '') +
     (l.missing ? `<div class="alt caution">${esc(l.missing.join('·'))} 도착정보 없음 (이 정류장 번호에 없음)</div>` : '')
 }
 
@@ -3275,7 +3309,7 @@ function legRow (w, l, withAlt) {
   if (withAlt && (l.alt || l.missing)) {
     const a = w.addStack()
     a.setPadding(0, 2, 0, 0)
-    text(a, l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : `${l.missing.join('·')} 도착정보 없음`, 11, null, 'sub')
+    text(a, l.alt ? R.altText(l.alt) : `${l.missing.join('·')} 도착정보 없음`, 11, null, 'sub')
   }
   return row
 }
