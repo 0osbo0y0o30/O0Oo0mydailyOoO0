@@ -195,7 +195,7 @@ function dirOf (nowMs) {
   return T.seoulMinutesOfDay(new Date(nowMs)) < 14 * 60 ? 'toWork' : 'toHome'
 }
 
-/** 단축어 입력 → { force, dir } ('force', '출근', '퇴근', 'toWork', 'toHome' 등, 섞어도 됨) */
+/** 단축어 입력 → { force, dir } ('force', '출근', '퇴근', '자동', 'toWork', 'toHome' 등, 섞어도 됨) */
 function parseInput (v) {
   const s = String(v || '').toLowerCase()
   return {
