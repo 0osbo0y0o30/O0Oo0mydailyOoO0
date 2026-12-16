@@ -28,6 +28,7 @@ const ICON = {
   up: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   down: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   same: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 4.5h8M2 7.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  back: '<svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true"><path d="M10 2 2 10l8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   chevron: '<svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 }
 
@@ -72,6 +73,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system
 .row:first-of-type{border-top:0}
 .row .v{color:var(--sub);text-align:right;max-width:55%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row svg{color:var(--sub)}
+.row .v.ok{color:var(--ok)}.row .v.danger{color:var(--danger)}.row .v.caution{color:var(--caution)}
 .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .btn{flex:1;min-width:120px;text-align:center;padding:11px 8px;border-radius:12px;background:var(--chip);font-weight:600;font-size:15px}
 .msg{padding:14px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:12px}
@@ -173,13 +175,31 @@ function sheetHTML (sh) {
   if (!sh) return ''
   const head = `<div class="tt">${esc(sh.title)}</div>${sh.message ? `<div class="mm">${esc(sh.message)}</div>` : ''}`
   let body = ''
-  if (sh.kind === 'ask') {
-    body = `<input id="sheetin" value="${esc(sh.current || '')}" placeholder="${esc(sh.placeholder || '')}" autocomplete="off"><div class="op" data-a="sheetok">${esc(sh.okLabel || '저장')}</div>`
+  if (sh.kind === 'ask' || sh.kind === 'secret') {
+    body = `<input id="sheetin" ${sh.kind === 'secret' ? 'type="password" ' : ''}value="${esc(sh.current || '')}" placeholder="${esc(sh.placeholder || '')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="op" data-a="sheetok">${esc(sh.okLabel || '저장')}</div>`
   } else {
     body = sh.options.map((o, i) => `<div class="op${sh.destructive && i === 0 ? ' red' : ''}" data-a="sheet:${i}">${esc(o)}</div>`).join('')
   }
   const cancel = sh.noCancel ? '' : '<div class="op cx" data-a="sheet:-1">취소</div>'
   return `<div class="dim" data-a="sheet:-1"><div class="sheet" data-a="noop">${head}${body}${cancel}</div></div>`
+}
+
+/** 설정 화면 본문 (순수 함수). info: app.js homeActions.settingsInfo() — 키 값은 없고 "저장됨/없음"만 */
+function settingsBody (info) {
+  const row = (a, label, value, tone, note) => `<div class="row" data-a="${a}"><span>${esc(label)}${note ? `<div class="tiny">${esc(note)}</div>` : ''}</span><span class="sp"></span><span class="v${tone ? ' ' + tone : ''}">${esc(value)}</span>${ICON.chevron}</div>`
+  const card = (title, rows, sub) => `<div class="card"><div class="h">${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>${rows.join('')}</div>`
+  const plain = (label, value, tone) => `<div class="row"><span>${esc(label)}</span><span class="sp"></span><span class="v${tone ? ' ' + tone : ''}">${esc(value)}</span></div>`
+  const up = info.update || {}
+  return [
+    `<div class="top"><span class="ib" data-a="back" aria-label="뒤로">${ICON.back}</span><div class="sp" style="font-size:20px;font-weight:700">설정</div></div>`,
+    card('장소', [row('set:home', '집', info.places.home || '미지정', info.places.home ? '' : 'danger'), row('set:work', '회사', info.places.work || '미지정', info.places.work ? '' : 'danger')], '좌표는 이 아이폰에만'),
+    card('API 키', info.keys.map(k => row('key:' + k.name, k.label, k.has ? '저장됨' : '없음', k.has ? 'ok' : 'danger', k.use)), '값은 보여 주지 않아요'),
+    card('알림', [row('tog:skip', '주말·공휴일엔 알림 안 보냄', info.skipHolidays ? '켜짐' : '꺼짐', '', '자동 실행일 때만'), row('docs', '출퇴근 시간 자동 알림 만들기', '안내', '', '단축어 설정 문서')]),
+    card('위젯', [row('tog:tap', '경로 카드를 누르면', info.widgetTap === 'kakao' ? '카카오맵 경로' : '앱 경로 화면', '', '날씨 카드는 항상 My Daily 날씨')]),
+    card('앱 화면', [row('tog:view', '앱을 열면', info.appView === 'list' ? '목록 화면' : '카드 화면', '', '다음에 앱을 열 때부터')]),
+    info.legacy ? card('정리', [row('legacy', '예전 버전 데이터 지우기', '', 'danger', '이제 쓰지 않는 기록')]) : '',
+    card('정보', [plain('버전', info.version), plain('업데이트', up.text || '–', up.level === 'warn' ? 'caution' : up.level === 'ok' ? 'ok' : ''), plain('로더', info.loader), plain('오늘 호출 수', info.usage || '–')])
+  ].join('\n')
 }
 
 /**
@@ -189,6 +209,7 @@ function sheetHTML (sh) {
  * @param {number} nowMs
  */
 function homeBody (state, settings, nowMs) {
+  if (state.view === 'settings' && state.info) return settingsBody(state.info) + '\n' + sheetHTML(state.sheet)
   const res = state.result
   const parts = []
   parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
@@ -273,7 +294,9 @@ async function runHome (env, act, dir, section) {
     choose: async (title, options, message) => (await sheet({ title, message, options })).i,
     confirm: async (title, message, okLabel = '확인', destructive = false) => (await sheet({ title, message, options: [okLabel], destructive })).i === 0,
     notice: async (title, message) => { await sheet({ title, message, options: ['확인'], noCancel: true }) },
-    ask: async (title, message, current, placeholder) => { const r = await sheet({ kind: 'ask', title, message, current, placeholder }); return r.i === 0 ? r.value : null }
+    ask: async (title, message, current, placeholder) => { const r = await sheet({ kind: 'ask', title, message, current, placeholder }); return r.i === 0 ? r.value : null },
+    // 키 입력: 가려진 칸. 값은 바로 Keychain 으로 가고 화면에는 다시 넣지 않는다
+    askSecret: async (title, message) => { const r = await sheet({ kind: 'secret', title, message, placeholder: '키 붙여넣기' }); return r.i === 0 ? r.value : null }
   }
   try {
     return await homeLoop()
@@ -283,29 +306,42 @@ async function runHome (env, act, dir, section) {
 
   async function homeLoop () {
     const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String((e && e.message) || e) } })
-    const loadRoute = async () => {
+    // 경로 조회는 방향별로 이번 실행 동안만 기억 (90초 안에 방향을 다시 바꾸면 다시 부르지 않음). 저장은 안 함
+    const memo = {}
+    const loadRoute = async (force = true) => {
+      const m = memo[state.dir]
+      if (!force && m && Date.now() - m.at < 90000) { state.result = m.result; return }
       state.loading = true
       await draw()
       try { state.result = await act.load(state) } finally { state.loading = false }
+      memo[state.dir] = { at: Date.now(), result: state.result }
     }
+    const reloadAll = async () => { for (const k of Object.keys(memo)) delete memo[k]; await loadRoute() }
     await loadRoute()
     await wx
     for (;;) {
       if (closed) break
+      if (state.view === 'settings') state.info = act.settingsInfo()
       await draw()
       const a = await waitTap()
       if (a === 'close' || closed) break
       const [name, arg] = String(a).split(':')
-      if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute() } } else if (name === 'refresh') await loadRoute()
-      else if (name === 'settings') {
-        await env.ui.notice('설정 열기', '왼쪽 위 닫기(Close)를 누르면 설정이 열려요.\n설정을 닫으면 이 화면으로 돌아와요.')
-        state.after = 'settings'
-      } else if (name === 'choice') { if (await act.choice(state, Number(arg))) await loadRoute() } else if (name === 'bus') await act.bus(state, Number(arg))
-      else if (name === 'pickAll') { if (await act.pickAll(state)) await loadRoute() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await loadRoute() } else if (name === 'kakao') await act.kakao(state)
+      if (name === 'settings') { state.view = 'settings'; state.keyBefore = act.routeKey() } else if (name === 'back') {
+        state.view = 'home'
+        // 집·회사·키·내 경로가 바뀌었을 때만 다시 조회
+        if (act.routeKey() !== state.keyBefore) await reloadAll()
+      } else if (name === 'set') await act.place(arg)
+      else if (name === 'key') await act.key(arg)
+      else if (name === 'tog') act.toggle(arg)
+      else if (name === 'docs') act.docs()
+      else if (name === 'legacy') await act.legacy()
+      else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await loadRoute()
+      else if (name === 'choice') { if (await act.choice(state, Number(arg))) await reloadAll() } else if (name === 'bus') { const k = act.routeKey(); await act.bus(state, Number(arg)); if (act.routeKey() !== k) await loadRoute() }
+      else if (name === 'pickAll') { if (await act.pickAll(state)) await reloadAll() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await reloadAll() } else if (name === 'kakao') await act.kakao(state)
       else if (name === 'notify') state.last = await act.notify(state.dir)
     }
-    return { after: state.after || null, dir: state.dir }
+    return { dir: state.dir }
   }
 }
 
-module.exports = { homeHTML, homeBody, runHome, esc, waitJS }
+module.exports = { settingsBody, homeHTML, homeBody, runHome, esc, waitJS }

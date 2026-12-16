@@ -336,6 +336,18 @@ function dirOf (nowMs) {
   return T.seoulMinutesOfDay(new Date(nowMs)) < 14 * 60 ? 'toWork' : 'toHome'
 }
 
+/**
+ * 위젯 다시 그리기 요청 간격(분). 실제 시각은 iOS 가 정한다 — 출퇴근 시간대만 자주, 나머지는 드물게(호출 아끼기).
+ * 평일 06:00–09:30, 16:30–20:30 → 10분 / 심야 00–05시 → 120분 / 그 밖·쉬는 날 → 60분
+ */
+function widgetRefreshMinutes (nowMs, offDay) {
+  const m = T.seoulMinutesOfDay(new Date(nowMs))
+  if (m < 5 * 60) return 120
+  if (offDay) return 60
+  if ((m >= 6 * 60 && m < 9 * 60 + 30) || (m >= 16 * 60 + 30 && m < 20 * 60 + 30)) return 10
+  return 60
+}
+
 /** 단축어 입력 → { force, dir } ('force', '출근', '퇴근', '자동', 'toWork', 'toHome' 등, 섞어도 됨) */
 function parseInput (v) {
   const s = String(v || '').toLowerCase()
@@ -371,4 +383,4 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { altText, busRideSecs, legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { widgetRefreshMinutes, altText, busRideSecs, legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }

@@ -237,13 +237,21 @@ function refreshIcon (parent) {
 }
 
 /** 맨 아래 줄: 왼쪽 조회 시각, 오른쪽 아래 새로고침 아이콘 */
-function footer (w, label, inset = 0) {
+function footer (w, label, inset = 0, manual = false) {
   const f = w.addStack()
   f.bottomAlignContent()
   if (inset) f.setPadding(0, inset, 0, inset - 2)
   const t = f.addStack()
+  t.centerAlignContent()
   f.addSpacer()
   const ok = refreshIcon(f)
+  if (manual) {
+    // 새로고침 아이콘으로 방금 다시 조회함: 체크 표시 + 초까지 + 강조색 (다음 자동 갱신 때 원래대로)
+    symbol(t, 'checkmark.circle.fill', 10, 'accent')
+    t.addSpacer(3)
+    text(t, `새로 고침함 ${formatTime(new Date(), true)}` + (label ? ' · ' + label : ''), 10, 'semibold', 'accent')
+    return
+  }
   text(t, label + (ok ? '' : ' · 갱신은 iOS가 정해요'), 10, null, 'sub')
 }
 
@@ -317,7 +325,7 @@ function buildWidget (v, family) {
       }
     }
     w.addSpacer()
-    footer(w, `${hm(v.fetchedAt)} 조회`)
+    footer(w, v.manual ? '' : `${hm(v.fetchedAt)} 조회`, 0, v.manual)
   } else {
     w.url = appURL()
     w.setPadding(8, 8, medium ? 6 : 8, 8)
@@ -332,10 +340,10 @@ function buildWidget (v, family) {
     }
     w.addSpacer()
     const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6)
+    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual)
   }
-  // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
-  w.refreshAfterDate = new Date(Date.now() + 10 * 60000)
+  // 출퇴근 시간대에는 10분, 그 밖에는 드물게 갱신을 요청 (실제 시각은 iOS가 결정)
+  w.refreshAfterDate = new Date(Date.now() + (v.refreshMin || 10) * 60000)
   return w
 }
 

@@ -15,6 +15,8 @@ const PLACE_LABEL = { home: '집', work: '회사' }
 const KEY_ORDER = ['kakao', 'seoulSubway', 'dataGoKr']
 
 const hm = ms => formatTime(new Date(ms))
+// 메뉴·확인창: 카드 화면에서는 화면 안 시트(env.ui), 목록 화면에서는 iOS 알림창(K)
+const U = env => env.ui || K
 const routeTitle = r => `${r.summary} · ${r.totalMin}분 · 환승 ${r.transfers}회`
 
 // ── 장소 ──
@@ -25,13 +27,13 @@ async function savePlacePoint (env, which, p) {
   const lon = Math.round(p.lon * 1e5) / 1e5
   const where = await F.describePoint(lat, lon)
   for (;;) {
-    const i = await K.choose(label + ' 위치 확인', ['이 위치로 저장', '지도에서 확인하기'],
+    const i = await U(env).choose(label + ' 위치 확인', ['이 위치로 저장', '지도에서 확인하기'],
       (p.name ? p.name + '\n' : '') + (where || '주소 확인 불가') + '\n(좌표는 이 아이폰에만 저장돼요)')
     if (i < 0) return false
     if (i === 1) { Safari.open('https://map.kakao.com/link/map/' + encodeURIComponent(p.name || label) + ',' + lat + ',' + lon); continue }
     break
   }
-  const name = await K.ask(label + ' 이름', '화면에 보일 짧은 이름', p.name || label)
+  const name = await U(env).ask(label + ' 이름', '화면에 보일 짧은 이름', p.name || label)
   if (name == null) return false
   const s = env.settings()
   s.places[which] = { name: name.trim().slice(0, 30) || label, lat, lon }
@@ -42,7 +44,7 @@ async function savePlacePoint (env, which, p) {
 async function savePlaceFromText (env, which, text) {
   const p = await F.resolvePlaceText(text)
   if (!p) {
-    await K.notice('좌표를 찾지 못했어요',
+    await U(env).notice('좌표를 찾지 못했어요',
       '이 링크에는 위치 좌표가 없어요.\n\nApple 지도에서 장소 → 공유 → "복사"로 받은 링크가 가장 잘 돼요. 카카오 키를 넣었다면 "이름으로 검색"을 써 보세요.')
     return false
   }
@@ -56,13 +58,13 @@ async function editPlace (env, which) {
   const opts = ['지도 앱 링크 붙여넣기', '지금 있는 곳으로 지정']
   if (Sec.has('kakao')) opts.push('이름으로 검색 (카카오)')
   if (cur) opts.push('지우기')
-  const i = await K.choose(label + ' 위치', opts, '지도 앱에 저장해 둔 ' + label + ' → 공유 → 복사 한 뒤 "링크 붙여넣기"를 고르세요.')
+  const i = await U(env).choose(label + ' 위치', opts, '지도 앱에 저장해 둔 ' + label + ' → 공유 → 복사 한 뒤 "링크 붙여넣기"를 고르세요.')
   if (i < 0) return
   const op = opts[i]
   if (op === '지도 앱 링크 붙여넣기') {
     let clip = ''
     try { clip = Pasteboard.pasteString() || '' } catch (e) { /* 클립보드 없음 */ }
-    const text = await K.ask(label + ' 링크', '복사한 지도 링크를 붙여넣으세요 (좌표 "37.5, 127.0" 도 돼요)', /https?:|\d+\.\d+/.test(clip) ? clip : '', '링크 또는 좌표')
+    const text = await U(env).ask(label + ' 링크', '복사한 지도 링크를 붙여넣으세요 (좌표 "37.5, 127.0" 도 돼요)', /https?:|\d+\.\d+/.test(clip) ? clip : '', '링크 또는 좌표')
     if (text) await savePlaceFromText(env, which, text)
   } else if (op === '지금 있는 곳으로 지정') {
     let loc
@@ -70,20 +72,20 @@ async function editPlace (env, which) {
       Location.setAccuracyToBest()
       loc = await Location.current()
     } catch (e) {
-      await K.notice('위치를 가져오지 못했어요', '설정 앱 → 개인정보 보호 및 보안 → 위치 서비스 → Scriptable 에서 위치 접근을 허용해 주세요.')
+      await U(env).notice('위치를 가져오지 못했어요', '설정 앱 → 개인정보 보호 및 보안 → 위치 서비스 → Scriptable 에서 위치 접근을 허용해 주세요.')
       return
     }
     await savePlacePoint(env, which, { lat: loc.latitude, lon: loc.longitude })
   } else if (op === '이름으로 검색 (카카오)') {
-    const q = await K.ask(label + ' 검색', '장소·건물·주소 이름', '', '검색어')
+    const q = await U(env).ask(label + ' 검색', '장소·건물·주소 이름', '', '검색어')
     if (!q || !q.trim()) return
     const near = which === 'work' ? s.places.home : s.places.work
     let list
-    try { list = await F.searchPlaces(env.store, q.trim(), near) } catch (e) { await K.notice('검색 실패', Sec.safeMessage(e)); return }
-    if (!list.length) { await K.notice('검색 결과 없음', '다른 이름으로 검색해 보세요'); return }
-    const j = await K.choose(label + ' 고르기', list.map(p => `${p.name} · ${p.address}`))
+    try { list = await F.searchPlaces(env.store, q.trim(), near) } catch (e) { await U(env).notice('검색 실패', Sec.safeMessage(e)); return }
+    if (!list.length) { await U(env).notice('검색 결과 없음', '다른 이름으로 검색해 보세요'); return }
+    const j = await U(env).choose(label + ' 고르기', list.map(p => `${p.name} · ${p.address}`))
     if (j >= 0) await savePlacePoint(env, which, list[j])
-  } else if (await K.confirm(label + ' 위치 지우기', '저장된 위치를 지울까요?', '지우기', true)) {
+  } else if (await U(env).confirm(label + ' 위치 지우기', '저장된 위치를 지울까요?', '지우기', true)) {
     s.places[which] = null
     env.saveSettings(s)
   }
@@ -97,29 +99,24 @@ async function keyMenu (env, name) {
   const opts = [has ? '키 바꾸기' : '키 넣기']
   if (has) opts.push('연결 테스트', '키 삭제')
   opts.push('키 받는 방법 (안내 문서)')
-  const i = await K.choose(info.label, opts, (has ? '저장됨 (값은 보여 주지 않아요)' : '아직 없어요') + '\n쓰는 곳: ' + info.use)
+  const i = await U(env).choose(info.label, opts, (has ? '저장됨 (값은 보여 주지 않아요)' : '아직 없어요') + '\n쓰는 곳: ' + info.use)
   if (i < 0) return
   const op = opts[i]
   if (op === '키 넣기' || op === '키 바꾸기') {
-    const a = new Alert()
-    a.title = info.label
-    a.message = '복사한 키를 붙여넣어 주세요. 이 아이폰의 Keychain 에만 저장돼요.'
-    a.addSecureTextField('키', '')
-    a.addAction('저장')
-    a.addCancelAction('취소')
-    if ((await a.presentAlert()) === -1) return
+    const v = await U(env).askSecret(info.label, '복사한 키를 붙여넣어 주세요. 이 아이폰의 Keychain 에만 저장돼요.')
+    if (v == null) return
     try {
-      const warn = Sec.set(name, a.textFieldValue(0))
-      await K.notice('저장했어요', (warn ? warn + '\n\n' : '') + '"연결 테스트"로 확인해 보세요.')
+      const warn = Sec.set(name, v)
+      await U(env).notice('저장했어요', (warn ? warn + '\n\n' : '') + '"연결 테스트"로 확인해 보세요.')
     } catch (e) {
-      await K.notice('저장하지 못했어요', Sec.safeMessage(e))
+      await U(env).notice('저장하지 못했어요', Sec.safeMessage(e))
     }
   } else if (op === '연결 테스트') {
     const r = await F.testKey(env.store, name)
     const fail = r.filter(x => !x.ok).length
-    await K.notice(fail ? `${fail}개 실패` : '모두 성공', r.map(x => `${x.ok ? '성공' : '실패'} · ${x.label}: ${x.message}`).join('\n') + (fail ? '\n\n방금 신청했다면 1시간쯤 뒤 다시 해 보세요.' : ''))
+    await U(env).notice(fail ? `${fail}개 실패` : '모두 성공', r.map(x => `${x.ok ? '성공' : '실패'} · ${x.label}: ${x.message}`).join('\n') + (fail ? '\n\n방금 신청했다면 1시간쯤 뒤 다시 해 보세요.' : ''))
   } else if (op === '키 삭제') {
-    if (await K.confirm('키 삭제', info.label, '삭제', true)) Sec.remove(name)
+    if (await U(env).confirm('키 삭제', info.label, '삭제', true)) Sec.remove(name)
   } else {
     Safari.open(DOCS + 'setup-02-api-keys.md')
   }
@@ -127,8 +124,6 @@ async function keyMenu (env, name) {
 
 // ── 경로 ──
 
-// 메뉴·확인창: 카드 화면에서는 화면 안 시트(env.ui), 목록 화면에서는 iOS 알림창(K)
-const U = env => env.ui || K
 
 /**
  * 버스 구간에서 탈 버스 고르기 (여러 개). 고른 버스 중 먼저 (목적지에) 도착하는 차로 계산한다.
@@ -513,15 +508,42 @@ function homeActions (env) {
       else await U(env).notice('집·회사 위치를 먼저 지정해 주세요')
     },
     notify: dir => env.sendNow(dir),
-    // 설정(목록 방식). 카드 화면이 닫힌 다음에 띄운다 (웹 화면 위에 다른 화면을 겹치지 않음)
-    async settings (dir) {
-      const before = JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
-      const table = new UITable()
-      table.showSeparators = true
-      const state = { mode: 'settings', dir, result: null, last: null }
-      render(env, table, state)
-      await table.present(false)
-      return before !== JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+    // ── 카드 화면 안 설정 ──
+    settingsInfo () {
+      const s = env.settings()
+      const ctx = env.ctx || {}
+      const st = updateStatusText(ctx.update, ctx.code || {})
+      return {
+        places: { home: s.places.home ? s.places.home.name : null, work: s.places.work ? s.places.work.name : null },
+        keys: KEY_ORDER.map(n => ({ name: n, label: Sec.KEYS[n].label, use: Sec.KEYS[n].use, has: Sec.has(n) })),
+        skipHolidays: s.skipHolidays,
+        widgetTap: s.widgetTap,
+        appView: s.appView,
+        version: (ctx.code && ctx.code.version) || '–',
+        update: st,
+        loader: (ctx.loader && ctx.loader.version) || '–',
+        usage: env.usage ? env.usage() : '',
+        legacy: !!(env.store.hasLegacy && env.store.hasLegacy())
+      }
+    },
+    // 경로 조회에 영향을 주는 설정이 바뀌었는지 보려고 (집·회사·내 경로·키)
+    routeKey () {
+      const s = env.settings()
+      return JSON.stringify([s.places, s.routes]) + KEY_ORDER.map(n => Sec.has(n)).join()
+    },
+    place: which => editPlace(env, which),
+    key: name => keyMenu(env, name),
+    toggle (what) {
+      const n = env.settings()
+      if (what === 'skip') n.skipHolidays = !n.skipHolidays
+      if (what === 'tap') n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'
+      if (what === 'view') n.appView = n.appView === 'list' ? 'html' : 'list'
+      env.saveSettings(n)
+    },
+    docs: () => Safari.open(DOCS + 'setup-03-shortcuts.md'),
+    async legacy () {
+      if (!await U(env).confirm('예전 데이터 지우기', '예전 위젯이 쓰던 출퇴근 기록·날씨·공지 임시 저장을 지워요. 지금 기능에는 영향이 없어요.', '지우기', true)) return
+      env.store.removeLegacy()
     }
   }
 }
@@ -531,14 +553,8 @@ async function runApp (env, dir, section) {
   // 카드 화면 (WebView). 없거나 실패하면 목록 화면으로
   if (env.settings().appView !== 'list' && typeof WebView !== 'undefined') {
     try {
-      const acts = homeActions(env)
-      // 카드 화면에서 "설정"을 고르고 닫으면 → 설정 → 다시 카드 화면
-      for (let sec = section; ;sec = null) {
-        const r = await require('./home').runHome(env, acts, dir, sec)
-        if (!r || r.after !== 'settings') return
-        dir = r.dir
-        await acts.settings(dir)
-      }
+      await require('./home').runHome(env, homeActions(env), dir, section)
+      return
     } catch (e) {
       console.error('카드 화면 실패, 목록 화면으로: ' + Sec.safeMessage(e))
     }

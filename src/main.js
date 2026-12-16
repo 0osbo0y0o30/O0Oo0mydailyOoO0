@@ -135,7 +135,12 @@ async function run (ctx) {
 
   if (config.runsInWidget) {
     try {
-      Script.setWidget(buildWidget(await widgetView(store, dir, config.widgetFamily), config.widgetFamily))
+      const v = await widgetView(store, dir, config.widgetFamily)
+      // 위젯의 새로고침 아이콘(setAction id 'refresh')으로 다시 그려졌는지 → 아래 줄에 "새로 고침함"
+      v.manual = !!(args.widgetAction && args.widgetAction.id === 'refresh')
+      const off = await offDayFn(store).catch(() => null)
+      v.refreshMin = R.widgetRefreshMinutes(Date.now(), off ? off(seoulDateKey(new Date())) : false)
+      Script.setWidget(buildWidget(v, config.widgetFamily))
     } catch (e) {
       Script.setWidget(buildWidget({ dir, message: '화면을 그리지 못했어요. 눌러서 앱에서 열어 주세요', mine: null, fetchedAt: Date.now() }, config.widgetFamily))
       throw e
