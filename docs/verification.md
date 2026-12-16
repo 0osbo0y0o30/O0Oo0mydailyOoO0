@@ -235,3 +235,11 @@
 - 단축어 알림은 경로와 날씨를 **동시에** 조회(날씨 5초 제한, 캐시 우선). 날씨 실패는 알림을 막지 않는다.
 - 위젯 날씨는 Large 에만(사용자 선택). Medium·Small 은 경로만.
 - 미세먼지·생활 지수는 이번 범위에서 뺌.
+
+## 16. 위젯 새로고침 버튼 (0.5.1, 2026-12-16)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| `ListWidget/WidgetStack.addRefreshButton(title)` | 공식 확인 | "Tapping the button reloads the widget and runs its normal render." iOS·iPadOS 17 이상, 그 크기가 대화형 요소를 지원할 때. "Interactive controls take precedence over a URL on the containing stack" → 버튼은 새로고침, 나머지 영역은 앱 열기 | https://scriptable.app/docs/reference/listwidget/ , https://scriptable.app/docs/reference/widgetstack/ |
+| 옛 Scriptable | 설계 | 함수가 없으면 버튼 없이 "갱신은 iOS가 정해요" 문구만 (테스트로 확인) | — |
+| 실제 동작 | **기기 확인 필요** | 버튼 모양·위치, 눌렀을 때 다시 조회되는지 | — |

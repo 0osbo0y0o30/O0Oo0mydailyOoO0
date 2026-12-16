@@ -53,7 +53,7 @@ function apiResponse (url) {
   return null
 }
 
-function makeEnv ({ mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+function makeEnv ({ oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
   const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
@@ -103,7 +103,8 @@ function makeEnv ({ mode, inApp, libDir, shortcutParameter, widgetParameter, que
         addText (t) { row.push(t); return {} },
         addImage (img) { w.symbols.push(img.name); return {} },
         addSpacer () {},
-        centerAlignContent () {}
+        centerAlignContent () {},
+        ...(oldScriptable ? {} : { addRefreshButton (title) { w.refreshButton = title; row.push('[' + title + ']') } })
       }
     }
   }
@@ -191,7 +192,8 @@ test('위젯: 내 경로 하나만 실시간으로 (출발 시각·구간)', asy
   // 큰 위젯 위쪽 날씨 2줄: 기온·하늘·최고최저 / 어제 비교·우산
   assert.match(t, /^2° 비 · (오늘|내일) 최고 10° 최저 0°$/m)
   assert.match(t, /(어제보다 7°C 추워요|내일 아침은 오늘과 비슷해요) 우산 필요/)
-  assert.match(t, /교통 \d\d:\d\d · 날씨 \d\d:\d\d 조회/)
+  assert.match(t, /교통 \d\d:\d\d · 날씨 \d\d:\d\d 조회 \[새로고침\]$/m)
+  assert.equal(e.out.widget.refreshButton, '새로고침')
   assert.ok(e.out.widget.symbols.includes('cloud.rain'))
   assert.match(t, /^\d\d:\d\d 출발$/m)
   assert.match(t, /버스 5530 · 앞정류장 \d\d:\d\d$/m)
@@ -363,4 +365,12 @@ test('날씨를 못 받아도 경로 알림은 그대로 간다', async () => {
   assert.equal(e.out.notifications.length, 1)
   assert.match(e.out.notifications[0].body, /출발 → \d\d:\d\d 도착/)
   assert.doesNotMatch(e.out.notifications[0].body, /^날씨 /m)
+})
+
+test('위젯: 새로고침 버튼이 없는 옛 Scriptable 에서도 그려진다', async () => {
+  const e = makeEnv({ oldScriptable: true, mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await e.run()
+  const t = widgetText(e.out.widget)
+  assert.match(t, /조회 · 갱신은 iOS가 정해요$/m)
+  assert.equal(e.out.widget.refreshButton, undefined)
 })

@@ -115,7 +115,16 @@ function buildWidget (v, family) {
   }
   w.addSpacer()
   const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-  text(w, `교통 ${hm(v.fetchedAt)}${wx} 조회 · 갱신은 iOS가 정해요`, 10, null, 'sub')
+  // 아래 줄: 조회 시각 + 새로고침 버튼. 버튼은 앱을 열지 않고 위젯만 다시 그린다
+  // (Scriptable addRefreshButton, iOS 17 이상. 버튼이 없는 옛 Scriptable 에서는 시각만)
+  const foot = w.addStack()
+  foot.centerAlignContent()
+  const canRefresh = typeof foot.addRefreshButton === 'function'
+  text(foot, `교통 ${hm(v.fetchedAt)}${wx} 조회${canRefresh || small ? '' : ' · 갱신은 iOS가 정해요'}`, 10, null, 'sub')
+  if (canRefresh) {
+    foot.addSpacer()
+    foot.addRefreshButton('새로고침')
+  }
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)
   return w
