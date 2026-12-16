@@ -1,265 +1,205 @@
-// 앱 화면: 홈 / 날씨 / 근무 / 생활 / 설정 (Scriptable 전역 사용: UITable 등)
+// 앱 화면 (Scriptable 앱에서 My Daily 를 눌렀을 때) — 집 앞 버스 알림 설정
+// Scriptable 전역 사용: UITable, Alert, Safari
 
 const K = require('./kit')
-const T = require('../time')
-const St = require('../state')
-const { color } = require('./widget')
-const { nextHoliday } = require('../holidays')
-const { renderSettings } = require('./settings')
-const { UMBRELLA } = require('../weather')
-const { renderTransit } = require('./transit')
+const Sec = require('../secrets')
+const F = require('../fetch')
+const { MAX_STOPS, cleanStop } = require('../config')
+const { updateStatusText } = require('../status')
 
-const TABS = [['home', '홈'], ['weather', '날씨'], ['transit', '교통'], ['work', '근무'], ['life', '생활'], ['settings', '설정']]
+const DOCS = 'https://github.com/0osbo0y0o30/O0Oo0mydailyOoO0/blob/main/docs/'
 
-function tabBar (table, tab, go) {
-  const r = new UITableRow()
-  r.height = 48
-  for (const [key, label] of TABS) {
-    const c = UITableCell.button(label)
-    c.widthWeight = 16
-    c.titleColor = color(key === tab ? 'accent' : 'sub')
-    c.titleFont = key === tab ? Font.boldSystemFont(15) : Font.systemFont(14)
-    c.onTap = () => go(key)
-    r.addCell(c)
-  }
-  table.addRow(r)
+function stopLabel (s) {
+  return `${s.name}${s.no ? ' (' + s.no + ')' : ''}`
+}
+function stopNote (s) {
+  return `${s.provider === 'seoul' ? '서울' : '경기'} · 걸어서 ${s.walkMin}분 · ${s.routes.length ? '노선 ' + s.routes.join(', ') : '모든 노선'}`
 }
 
-function timerText (line) {
-  if (!line.timer) return line.value
-  const left = Math.round((line.timer - Date.now()) / 60000)
-  return left > 0 ? `${line.value} (${T.durationText(left)} 남음)` : line.value
+/** 노선 여러 개 고르기. 취소하면 null, 빈 배열이면 "모든 노선" */
+async function pickRoutes (env, stop, current) {
+  let list
+  try {
+    list = await F.busRoutesAt(env.store, stop)
+  } catch (e) {
+    await K.notice('노선을 불러오지 못했어요', Sec.safeMessage(e) + '\n\n모든 노선을 알림에 넣을게요. 나중에 다시 고를 수 있어요.')
+    return current || []
+  }
+  const seen = new Set()
+  list = list.filter(r => !seen.has(r.route) && seen.add(r.route))
+  if (!list.length) return current || []
+  const chosen = new Set(current || [])
+  for (;;) {
+    const opts = list.map(r => (chosen.has(r.route) ? '[선택] ' : '') + r.route + (r.dest ? ' → ' + r.dest : ''))
+    opts.unshift(chosen.size ? `완료 (${chosen.size}개)` : '완료 (모든 노선)')
+    const i = await K.choose('탈 노선 고르기', opts, '누를 때마다 선택/해제돼요. 다 고르면 "완료"')
+    if (i === -1) return null
+    if (i === 0) return [...chosen]
+    const r = list[i - 1].route
+    if (chosen.has(r)) chosen.delete(r)
+    else chosen.add(r)
+  }
 }
 
-function deg (v) { return v == null ? '–' : Math.round(v) + '°' }
-function signed (v) { if (v == null) return '–'; const n = Math.round(v); return (n > 0 ? '+' : '') + n + '°' }
-
-// ── 홈 ──
-function renderHome (table, b, env) {
-  K.header(table, `${b.dateText} · ${b.modeName}`, `${b.placeName} · ${b.resolved.reason}`)
-  const wx = b.weather
-  if (wx) {
-    K.kv(table, `${wx.sky.word}`, `${deg(wx.temp)} (체감 ${deg(wx.feel)})`)
-    K.line(table, wx.headline.text, { bold: true, tone: wx.headline.tone, sub: wx.tomorrowFocus ? '내일 아침 7:30 기준' : '어제 같은 시각 대비 (어제 값은 모델 기준)', height: 56 })
-    K.kv(table, (wx.tomorrowFocus ? '내일 ' : '') + '우산', wx.umbrella.label + (wx.rain ? ` · ${wx.rain.text}` : ''), { tone: wx.umbrella.level >= 2 ? 'cold' : 'ink' })
-    if (wx.outfit) K.line(table, wx.outfit.lines[0], { sub: wx.outfit.lines[1], height: 56 })
-  } else {
-    K.line(table, '날씨 조회 불가', { bold: true, sub: env.weatherError || '', height: 56 })
-  }
-  K.space(table)
-  for (const l of b.focus) K.kv(table, l.label, timerText(l), { tone: l.tone, note: l.note })
-  for (const a of b.alerts) K.line(table, a.text, { bold: true, tone: a.tone, sub: a.source, height: 52 })
-  K.space(table)
-  if (b.next) {
-    K.action(table, `지금 기록: ${b.next.label}`, async () => {
-      await env.record(b.next.type)
-    })
-  }
-  if (b.route) K.action(table, b.route.label + (b.route.kind === 'kakao' ? ' (카카오맵)' : ' (단축어)'), () => Safari.open(b.route.url))
-  K.action(table, '위젯 미리보기 (큰 크기)', () => env.preview('large'))
-  K.action(table, '위젯 미리보기 (중간 크기)', () => env.preview('medium'))
-  K.action(table, '새로고침', () => env.reload(true))
-  K.line(table, (wx ? wx.dataLabel : '날씨 조회 불가') + ' · Open-Meteo', { small: true })
+async function askWalk (current) {
+  const v = await K.ask('정류장까지 걷는 시간(분)', '이 시간보다 먼저 오는 버스는 "못 탐"으로 보고, 탈 수 있는 첫 차 기준으로 출발 시각을 알려 드려요.', String(current == null ? 5 : current), '5')
+  if (v == null) return null
+  const n = Math.round(Number(String(v).replace(/[^\d.]/g, '')))
+  if (!Number.isFinite(n) || n < 0 || n > 60) { await K.notice('0~60 사이 숫자로 넣어 주세요'); return null }
+  return n
 }
 
-// ── 날씨 ──
-function renderWeather (table, b, env) {
-  const wx = b.weather
-  if (!wx) {
-    K.header(table, '날씨', '조회 불가')
-    K.line(table, env.weatherError || '위치를 확인해 주세요', { small: true, height: 56 })
+async function addStop (env) {
+  if (!Sec.has('dataGoKr')) { await K.notice('키가 먼저 필요해요', '"공공데이터포털 인증키"를 먼저 넣어 주세요.'); return }
+  const settings = env.settings()
+  if (settings.stops.length >= MAX_STOPS) { await K.notice(`정류장은 ${MAX_STOPS}곳까지예요`); return }
+  const name = await K.ask('정류장 이름 검색', '정류장 이름 일부를 넣어 주세요. 집 근처에서 검색하면 가까운 순으로 보여요.', '', '정류장 이름')
+  if (!name || !name.trim()) return
+  const near = await F.currentLocation(5)
+  let r
+  try {
+    r = await F.searchBusStops(env.store, name.trim(), near)
+  } catch (e) {
+    await K.notice('검색하지 못했어요', Sec.safeMessage(e)); return
+  }
+  if (!r.stops.length) {
+    await K.notice('검색 결과가 없어요', (r.errors.join('\n') || '이름을 바꿔 다시 검색해 보세요.'))
     return
   }
-  K.header(table, `${b.placeName} · ${wx.sky.word} ${deg(wx.temp)}`, wx.dataLabel)
-  K.line(table, wx.headline.text, { bold: true, tone: wx.headline.tone })
-  const [prevName, curName] = wx.tomorrowFocus ? ['오늘', '내일'] : ['어제', '오늘']
-  K.kv(table, `시간 (${prevName} → ${curName})`, '차이', { tone: 'sub' })
-  for (const r of wx.table) {
-    const tone = r.diff == null ? 'sub' : r.tone
-    const word = r.diff == null ? '' : r.tone === 'warm' ? ' 상승' : r.tone === 'cold' ? ' 하강' : ' 비슷'
-    K.kv(table, `${r.name}  ${deg(r.prev)} → ${deg(r.cur)}`, signed(r.diff) + word, { tone })
-  }
-  K.space(table)
-  K.kv(table, (wx.tomorrowFocus ? '내일 ' : '') + '우산', wx.umbrella.label, { tone: wx.umbrella.level >= 2 ? 'cold' : 'ink' })
-  for (const i of wx.umbrella.items) K.kv(table, '  ' + i.name, UMBRELLA[i.state].label, { tone: 'sub' })
-  if (wx.rain) K.kv(table, '비·눈 예상 시간', wx.rain.text.replace(' 비·눈 예상', ''))
-  if (wx.outfit) {
-    K.line(table, '옷차림: ' + wx.outfit.lines[0], { bold: true, sub: wx.outfit.lines[1], height: 56 })
-  }
-  K.space(table)
-  K.kv(table, '최고 · 최저', `${deg(wx.hi)} · ${deg(wx.lo)}`)
-  K.kv(table, '바람 · 습도', `${wx.wind == null ? '–' : Math.round(wx.wind) + 'm/s'} · ${wx.humidity == null ? '–' : Math.round(wx.humidity) + '%'}`)
-  K.kv(table, '자외선 지수', wx.uv == null ? '–' : String(Math.round(wx.uv)))
-  K.kv(table, '미세먼지', wx.air.level < 0 ? '확인 불가' : `${wx.air.label} (${wx.air.pm10 == null ? '–' : Math.round(wx.air.pm10)} · ${wx.air.pm25 == null ? '–' : Math.round(wx.air.pm25)}㎍/㎥)`, { tone: wx.air.level >= 2 ? wx.air.tone : 'ink', note: '모델 추정 (CAMS, 약 45km 격자)' })
-  if (wx.sunrise) K.kv(table, '일출 · 일몰', `${T.formatTime(new Date(wx.sunrise * 1000))} · ${T.formatTime(new Date(wx.sunset * 1000))}`)
-  K.line(table, '날씨: Open-Meteo. 어제 값은 관측이 아닌 예보 모델값입니다.', { small: true, height: 52 })
+  const opts = r.stops.map(s => `${s.name}${s.no ? ' (' + s.no + ')' : ''} · ${s.region}${s.distance != null ? ' · ' + (s.distance < 1000 ? Math.round(s.distance) + 'm' : (s.distance / 1000).toFixed(1) + 'km') : ''}`)
+  const i = await K.choose('정류장 고르기', opts, '같은 이름이 여러 개면 정류장 번호·거리로 구분하세요. (길 건너편은 번호가 달라요)' + (r.errors.length ? '\n' + r.errors.join('\n') : ''))
+  if (i < 0) return
+  const picked = r.stops[i]
+  const stop = { kind: 'bus', provider: picked.provider, id: picked.id, no: picked.no, name: picked.name, region: picked.region, routes: [], walkMin: 5 }
+  const routes = await pickRoutes(env, stop, [])
+  if (routes == null) return
+  stop.routes = routes
+  const walk = await askWalk(5)
+  if (walk != null) stop.walkMin = walk
+  const s = env.settings()
+  const clean = cleanStop(stop)
+  if (!clean) { await K.notice('저장하지 못했어요'); return }
+  s.stops = [...s.stops, clean].slice(0, MAX_STOPS)
+  env.saveSettings(s)
 }
 
-// ── 근무 ──
-function renderWork (table, b, env) {
-  const p = b.progress
-  K.header(table, '근무', `${St.STATUS_LABELS[b.resolved.status] || (b.resolved.workday ? '근무일' : '쉬는 날')} · ${b.resolved.reason}`)
-  if (p) {
-    K.kv(table, '오늘 진행률', `${p.pct}%`, { note: `${T.durationText(p.workedMin)} / ${T.durationText(p.totalMin)} (점심 제외)` })
-    K.kv(table, '업무 시간', `${T.hm(b.sched.start)} ~ ${T.hm(b.sched.normalEnd)}`)
-    if (b.sched.end > b.sched.normalEnd) K.kv(table, '추가 근무', `${T.durationText(p.overtimeMin)} (~${T.hm(b.sched.end)})`)
+async function editStop (env, idx) {
+  const s = env.settings()
+  const stop = s.stops[idx]
+  if (!stop) return
+  const opts = ['걷는 시간 바꾸기', '노선 다시 고르기']
+  if (idx > 0) opts.push('맨 위로')
+  opts.push('삭제')
+  const i = await K.choose(stopLabel(stop), opts, stopNote(stop))
+  if (i < 0) return
+  const op = opts[i]
+  if (op === '걷는 시간 바꾸기') {
+    const w = await askWalk(stop.walkMin)
+    if (w == null) return
+    stop.walkMin = w
+  } else if (op === '노선 다시 고르기') {
+    const r = await pickRoutes(env, stop, stop.routes)
+    if (r == null) return
+    stop.routes = r
+  } else if (op === '맨 위로') {
+    s.stops.splice(idx, 1)
+    s.stops.unshift(stop)
   } else {
-    K.line(table, '오늘은 쉬는 날이에요', { bold: true })
+    if (!await K.confirm('정류장 삭제', stopLabel(stop), '삭제', true)) return
+    s.stops.splice(idx, 1)
   }
-  K.kv(table, '이번 주 진행률', `${b.week.pct}%`, { note: `남은 근무일 ${b.week.workdaysLeft}일 · 공휴일·연차·반차 반영` })
-  const nh = nextHoliday(b.todayKey, b.extraHolidays)
-  if (nh) {
-    const days = Math.round((T.msAtSeoul(nh.key, 0) - T.msAtSeoul(b.todayKey, 0)) / 86400000)
-    K.kv(table, '다음 공휴일', `${nh.name} · ${days === 0 ? '오늘' : 'D-' + days}`, { note: T.formatDateKey(nh.key) })
-  }
-  K.kv(table, '출근 소요(예상)', T.durationText(b.go.minutes), { note: b.go.source === 'personal' ? `개인 통계 · 최근 ${b.go.count}회 평균` : '설정값 (기록 3회 이상이면 개인 통계)' })
-  K.kv(table, '퇴근 소요(예상)', T.durationText(b.back.minutes), { note: b.back.source === 'personal' ? `개인 통계 · 최근 ${b.back.count}회 평균` : '설정값' })
-
-  K.space(table)
-  K.header(table, '오늘 기록', '눌러서 지금 기록 · 시각 수정 · 삭제')
-  for (const type of St.EVENT_ORDER) {
-    const t = b.events[type]
-    K.kv(table, St.EVENT_LABELS[type], t ? T.formatTime(new Date(t)) : '기록 없음', { tone: t ? 'ink' : 'sub', onSelect: () => env.editEvent(type) })
-  }
-  K.action(table, '마지막 기록 취소', () => env.undo(), { destructive: true })
-
-  K.space(table)
-  K.header(table, '근무 상태')
-  K.action(table, '오늘 상태 바꾸기', () => env.changeStatus())
-  K.action(table, '기간 설정 (휴가·재택·출장)', () => env.periods())
+  env.saveSettings(s)
 }
 
-// ── 생활 ──
-function renderLife (table, b) {
-  const wx = b.weather
-  K.header(table, (wx && wx.tomorrowFocus ? '내일' : '오늘') + '의 생활 지수', '자체 산정 · 기준은 저장소 docs/rules-weather.md')
-  if (!wx) { K.line(table, '날씨 정보가 없어 판단할 수 없어요', { small: true }); return }
-  for (const l of wx.life) {
-    const tone = l.level === '매우 좋음' || l.level === '좋음' ? 'ok' : l.level === '나쁨' ? 'caution' : l.level === '판단 불가' ? 'sub' : 'ink'
-    K.kv(table, l.name, l.level, { tone, note: l.bestAt != null ? `가장 좋은 때 ${T.hm(l.bestAt)}` : l.kind === 'vent' && l.score == null ? '미세먼지 정보 없음' : null })
+async function keyMenu (env) {
+  const has = Sec.has('dataGoKr')
+  const opts = [has ? '키 바꾸기' : '키 넣기']
+  if (has) opts.push('연결 테스트', '키 삭제')
+  opts.push('키 받는 방법 (안내 문서)')
+  const i = await K.choose('공공데이터포털 인증키', opts, has ? '저장됨 (값은 보여 주지 않아요)' : '아직 없어요')
+  if (i < 0) return
+  const op = opts[i]
+  if (op === '키 넣기' || op === '키 바꾸기') {
+    const a = new Alert()
+    a.title = '공공데이터포털 인증키'
+    a.message = '"일반 인증키(Decoding)"를 복사해 붙여넣어 주세요. 이 아이폰의 Keychain 에만 저장돼요.'
+    a.addSecureTextField('인증키', '')
+    a.addAction('저장')
+    a.addCancelAction('취소')
+    if ((await a.presentAlert()) === -1) return
+    try {
+      const warn = Sec.set('dataGoKr', a.textFieldValue(0))
+      await K.notice('저장했어요', (warn ? warn + '\n\n' : '') + '"연결 테스트"로 확인해 보세요.')
+    } catch (e) {
+      await K.notice('저장하지 못했어요', Sec.safeMessage(e))
+    }
+  } else if (op === '연결 테스트') {
+    const r = await F.testKey(env.store)
+    const fail = r.filter(x => !x.ok).length
+    await K.notice(fail ? `${fail}개 실패` : '모두 성공', r.map(x => `${x.ok ? '성공' : '실패'} · ${x.label}: ${x.message}`).join('\n') + (fail ? '\n\n방금 활용신청했다면 1~2시간 뒤 다시 해 보세요.' : ''))
+  } else if (op === '키 삭제') {
+    if (await K.confirm('키 삭제', '알림이 "조회 불가"로 바뀌어요.', '삭제', true)) Sec.remove('dataGoKr')
+  } else {
+    Safari.open(DOCS + 'setup-02-api-keys.md')
   }
-  K.space(table)
-  K.kv(table, '우산', wx.umbrella.label)
-  K.kv(table, '미세먼지', wx.air.label, { note: '모델 추정' })
-  if (wx.sunrise) K.kv(table, '일출 · 일몰', `${T.formatTime(new Date(wx.sunrise * 1000))} · ${T.formatTime(new Date(wx.sunset * 1000))}`)
 }
 
-/**
- * env: {
- *   load(force) → Promise<{ b, weatherError }>, settings(), saveSettings(s), state(), saveState(s),
- *   ctx, store, preview(family), now()
- * }
- */
-async function runApp (env, initialTab) {
+function render (env, table, state) {
+  table.removeAllRows()
+  const s = env.settings()
+  const hasKey = Sec.has('dataGoKr')
+  const reload = () => render(env, table, state)
+  const run = fn => async () => { await fn(); reload() }
+
+  K.header(table, '집 앞 버스 알림', '출근 전 아이폰 알림으로 버스 도착을 알려 드려요')
+  K.action(table, '지금 알림 보내기', run(async () => {
+    const r = await env.sendNow()
+    state.last = r
+  }), { sub: '설정이 잘 됐는지 바로 확인해 보세요' })
+  if (state.last) K.line(table, state.last.body, { small: true, height: Math.min(220, 30 + state.last.body.split('\n').length * 18) })
+
+  K.space(table)
+  K.header(table, `정류장 (${s.stops.length}/${MAX_STOPS})`)
+  if (!s.stops.length) K.line(table, '아직 없어요. 아래에서 집 앞 정류장을 추가해 주세요.', { small: true })
+  s.stops.forEach((st, i) => K.line(table, stopLabel(st), { sub: stopNote(st), height: 56, onSelect: run(() => editStop(env, i)) }))
+  if (s.stops.length < MAX_STOPS) K.action(table, '+ 정류장 추가', run(() => addStop(env)))
+
+  K.space(table)
+  K.header(table, '설정')
+  K.kv(table, '공공데이터포털 인증키', hasKey ? '저장됨' : '없음', { tone: hasKey ? 'ok' : 'danger', note: '누르면 넣기·테스트·삭제', onSelect: run(() => keyMenu(env)) })
+  K.kv(table, '주말·공휴일엔 알림 안 보냄', s.skipHolidays ? '켜짐' : '꺼짐', {
+    note: '자동 실행일 때만. "지금 알림 보내기"는 항상 보내요',
+    onSelect: run(async () => { const n = env.settings(); n.skipHolidays = !n.skipHolidays; env.saveSettings(n) })
+  })
+  K.action(table, '출근 시간 자동 알림 만들기 (단축어 안내)', () => Safari.open(DOCS + 'setup-03-shortcuts.md'))
+
+  const legacyKeys = Sec.legacyIds().length
+  if (env.store.hasLegacy() || legacyKeys) {
+    K.space(table)
+    K.action(table, '예전 버전 데이터·키 지우기', run(async () => {
+      if (!await K.confirm('예전 데이터 지우기', '예전 위젯이 쓰던 출퇴근 기록·날씨 임시 저장과 카카오·지하철 키를 지워요. 지금 기능에는 영향이 없어요.', '지우기', true)) return
+      env.store.removeLegacy()
+      Sec.removeLegacy()
+    }), { destructive: true, sub: '이제 쓰지 않는 기록·키가 남아 있어요' })
+  }
+
+  K.space(table)
+  K.header(table, '정보')
+  const ctx = env.ctx || {}
+  const st = updateStatusText(ctx.update, ctx.code || {})
+  K.kv(table, '버전', (ctx.code && ctx.code.version) || '–')
+  K.kv(table, '업데이트', st.text, { tone: st.level === 'warn' ? 'caution' : st.level === 'ok' ? 'ok' : 'sub' })
+  K.kv(table, '로더', (ctx.loader && ctx.loader.version) || '–', { note: ctx.usedFallback ? '받아 둔 버전으로 실행 중' : null })
+  K.kv(table, '오늘 호출 수', env.usage())
+  K.line(table, '데이터: 서울시·경기도 버스 실시간 도착 정보 (공공데이터포털). 못 받으면 "조회 불가"로 알려 드려요.', { small: true, height: 56 })
+  table.reload()
+}
+
+async function runApp (env) {
   const table = new UITable()
   table.showSeparators = true
-  let tab = TABS.some(t => t[0] === initialTab) ? initialTab : 'home'
-  let transitDir = null
-  let data = await env.load(false)
-
-  const view = {
-    weatherError: null,
-    async reload (force) {
-      data = await env.load(!!force, transitDir)
-      render()
-    },
-    /** 교통 탭에서 출근길·퇴근길 고르기 → 그 방향으로 다시 조회 */
-    async showTransit (dir) {
-      transitDir = dir
-      tab = 'transit'
-      data = await env.load(false, dir)
-      render()
-    },
-    go (key) { tab = key; render() },
-    async record (type) {
-      env.saveState(St.recordEvent(env.state(), data.b.todayKey, type, Date.now()))
-      await view.reload(false)
-    },
-    async undo () {
-      const r = St.removeEvent(env.state(), data.b.todayKey)
-      if (!r.removed) return K.notice('기록 취소', '오늘 기록이 없어요')
-      if (!(await K.confirm('기록 취소', `"${St.EVENT_LABELS[r.removed]}" 기록을 지울까요?`, '지우기', true))) return
-      env.saveState(r.state)
-      await view.reload(false)
-    },
-    async editEvent (type) {
-      const i = await K.choose(St.EVENT_LABELS[type], ['지금 시각으로 기록', '시각 직접 고르기', '이 기록 삭제'])
-      if (i === 0) return view.record(type)
-      if (i === 1) {
-        const cur = data.b.events[type] ? T.formatTime(new Date(data.b.events[type])) : T.formatTime(new Date())
-        const v = await K.pickTime(cur)
-        if (!v) return
-        const min = T.parseHHMM(v)
-        env.saveState(St.recordEvent(env.state(), data.b.todayKey, type, T.msAtSeoul(data.b.todayKey, min)))
-        return view.reload(false)
-      }
-      if (i === 2) {
-        env.saveState(St.removeEvent(env.state(), data.b.todayKey, type).state)
-        return view.reload(false)
-      }
-    },
-    async changeStatus () {
-      const opts = [
-        ['auto', '자동 (요일·공휴일·기록으로 판단)'],
-        ['ev:arrive', '출근 완료 (지금 회사 도착 기록)'],
-        ['ev:out', '퇴근 시작 (지금 퇴근 출발 기록)'],
-        ['ev:home', '귀가 완료 (지금 귀가 기록)'],
-        ['remote', '재택'], ['amHalf', '오전 반차'], ['pmHalf', '오후 반차'], ['off', '연차 (오늘 하루)'],
-        ['late', '야근'], ['trip', '출장'], ['holidayWork', '휴일 근무']
-      ]
-      const i = await K.choose('오늘 상태', opts.map(o => o[1]), '오늘만 적용되고 내일은 자동으로 돌아가요')
-      if (i < 0) return
-      const key = opts[i][0]
-      if (key.startsWith('ev:')) return view.record(key.slice(3))
-      env.saveState(St.setDayStatus(env.state(), data.b.todayKey, key))
-      await view.reload(false)
-    },
-    async periods () {
-      const st = env.state()
-      const list = st.periods.map(p => `${St.STATUS_LABELS[p.type]} ${p.from} ~ ${p.to}`)
-      const i = await K.choose('기간 설정', ['새 기간 추가', ...list.map(l => '삭제: ' + l)], list.length ? null : '등록된 기간이 없어요')
-      if (i < 0) return
-      if (i === 0) {
-        const t = await K.choose('종류', ['연차·휴가', '재택', '출장'])
-        if (t < 0) return
-        const from = await K.pickDate(new Date())
-        if (!from) return
-        await K.notice('끝나는 날', '이어서 끝나는 날을 고르세요')
-        const to = await K.pickDate(new Date())
-        if (!to) return
-        try {
-          env.saveState(St.addPeriod(env.state(), ['off', 'remote', 'trip'][t], from, to))
-        } catch (e) {
-          return K.notice('저장하지 못했어요', e.message)
-        }
-      } else {
-        if (!(await K.confirm('기간 삭제', list[i - 1], '삭제', true))) return
-        env.saveState(St.removePeriod(env.state(), i - 1))
-      }
-      await view.reload(false)
-    },
-    preview: family => env.preview(family)
-  }
-
-  function render () {
-    table.removeAllRows()
-    tabBar(table, tab, key => { tab = key; render() })
-    view.weatherError = data.weatherError
-    try {
-      if (tab === 'home') renderHome(table, data.b, view)
-      else if (tab === 'weather') renderWeather(table, data.b, view)
-      else if (tab === 'transit') renderTransit(table, data.b, view)
-      else if (tab === 'work') renderWork(table, data.b, view)
-      else if (tab === 'life') renderLife(table, data.b, view)
-      else renderSettings(table, env, view)
-    } catch (e) {
-      K.line(table, '화면을 그리는 중 문제가 생겼어요', { bold: true, tone: 'danger', sub: String(e.message || e).slice(0, 120), height: 56 })
-    }
-    table.reload()
-  }
-
-  render()
-  await table.present(true)
+  render(env, table, { last: null })
+  await table.present(false)
 }
 
-module.exports = { runApp, TABS }
+module.exports = { runApp, render, pickRoutes }

@@ -1,8 +1,18 @@
-// 앱 화면 공통 도구 (Scriptable 전역 사용: UITable, UITableRow, UITableCell, Alert, DatePicker, Color, Font)
+// 앱 화면 공통 도구 (Scriptable 전역 사용: UITable, UITableRow, UITableCell, Alert, Color, Font)
 
-const { color } = require('./widget')
+const PALETTE = {
+  ink: ['#1C1C1E', '#F2F2F7'],
+  sub: ['#6C6C70', '#AEAEB2'],
+  accent: ['#4B49C9', '#8E8CFF'],
+  ok: ['#1E7B34', '#30D158'],
+  caution: ['#7A5600', '#FFD60A'],
+  danger: ['#C4231A', '#FF6961']
+}
 
-function pad2 (n) { return String(n).padStart(2, '0') }
+function color (name) {
+  const p = PALETTE[name] || PALETTE.ink
+  return Color.dynamic(new Color(p[0]), new Color(p[1]))
+}
 
 /** 제목 줄 */
 function header (table, title, subtitle) {
@@ -98,32 +108,4 @@ async function ask (title, message, current, placeholder) {
   return a.textFieldValue(0)
 }
 
-/** 시각 고르기 → 'HH:MM' 또는 null(취소). 아이폰 시간대가 한국이라고 가정 */
-async function pickTime (current) {
-  const dp = new DatePicker()
-  const d = new Date()
-  const [h, m] = String(current || '09:00').split(':').map(Number)
-  d.setHours(h || 0, m || 0, 0, 0)
-  dp.initialDate = d
-  dp.minuteInterval = 5
-  try {
-    const r = await dp.pickTime()
-    return pad2(r.getHours()) + ':' + pad2(r.getMinutes())
-  } catch (e) {
-    return null
-  }
-}
-
-/** 날짜 고르기 → 'YYYY-MM-DD' 또는 null */
-async function pickDate (initial) {
-  const dp = new DatePicker()
-  if (initial) dp.initialDate = initial
-  try {
-    const r = await dp.pickDate()
-    return `${r.getFullYear()}-${pad2(r.getMonth() + 1)}-${pad2(r.getDate())}`
-  } catch (e) {
-    return null
-  }
-}
-
-module.exports = { header, kv, line, action, space, confirm, notice, choose, ask, pickTime, pickDate }
+module.exports = { header, kv, line, action, space, confirm, notice, choose, ask, color }

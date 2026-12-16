@@ -5,25 +5,16 @@
 const { redact } = require('./transit/common')
 
 const KEYS = {
-  kakao: {
-    id: 'mydaily.key.kakao',
-    label: '카카오 REST API 키',
-    use: '경로 소요시간 · 장소 이름 검색',
-    check: v => /^[0-9a-f]{32}$/i.test(v) ? null : '카카오 REST API 키는 보통 영문·숫자 32자예요. 다른 키(JavaScript 키 등)를 넣지 않았는지 확인해 주세요.'
-  },
-  seoulSubway: {
-    id: 'mydaily.key.seoulSubway',
-    label: '서울 실시간 지하철 인증키',
-    use: '지하철 실시간 도착 (서울시 안의 역)',
-    check: v => /^[0-9A-Za-z]{20,}$/.test(v) ? null : '서울 열린데이터광장 "실시간 지하철" 인증키는 영문·숫자로만 되어 있어요.'
-  },
   dataGoKr: {
     id: 'mydaily.key.dataGoKr',
     label: '공공데이터포털 인증키',
-    use: '서울·경기 버스 실시간 · 공휴일 · 지하철 공지',
+    use: '서울·경기 버스 실시간 도착 · 공휴일',
     check: v => v.length >= 20 ? null : '공공데이터포털 "일반 인증키(Decoding)"를 그대로 붙여넣어 주세요.'
   }
 }
+
+// 예전 버전(0.2)에서 쓰던 키. 지금은 쓰지 않으며 앱에서 지울 수 있다.
+const LEGACY_KEYS = { kakao: 'mydaily.key.kakao', seoulSubway: 'mydaily.key.seoulSubway' }
 
 function kc () {
   return typeof Keychain !== 'undefined' ? Keychain : null
@@ -63,9 +54,21 @@ function removeAll () {
   for (const n of Object.keys(KEYS)) remove(n)
 }
 
+function legacyIds () {
+  const k = kc()
+  return k ? Object.values(LEGACY_KEYS).filter(id => { try { return k.contains(id) } catch (e) { return false } }) : []
+}
+
+function removeLegacy () {
+  const k = kc()
+  for (const id of legacyIds()) k.remove(id)
+}
+
 /** 저장된 모든 키 값 (오류 문구에서 지우기용) */
 function allValues () {
-  return Object.keys(KEYS).map(get).filter(Boolean)
+  const k = kc()
+  const legacy = legacyIds().map(id => { try { return k.get(id) } catch (e) { return null } })
+  return [...Object.keys(KEYS).map(get), ...legacy].filter(Boolean)
 }
 
 /** 오류를 화면에 보여도 되는 문구로 */
@@ -73,4 +76,4 @@ function safeMessage (e) {
   return redact(String((e && e.message) || e || '알 수 없는 오류'), allValues()).slice(0, 140)
 }
 
-module.exports = { KEYS, get, has, set, remove, removeAll, allValues, safeMessage }
+module.exports = { KEYS, LEGACY_KEYS, get, has, set, remove, removeAll, legacyIds, removeLegacy, allValues, safeMessage }
