@@ -8,7 +8,6 @@ const LIMITS = {
   subway: 800, // 서울 실시간 지하철: 일 1,000건
   seoulBus: 800, // 서울 정류소정보조회(개발계정): 일 1,000건
   ggBus: 800, // 경기 버스도착·정류소(개발계정): 일 1,000건 기준으로 보수적으로
-  notice: 300, // 서울교통공사 알림정보
   holiday: 50 // 특일정보
 }
 
@@ -18,7 +17,6 @@ const NAMES = {
   subway: '서울 지하철 실시간',
   seoulBus: '서울 버스',
   ggBus: '경기 버스',
-  notice: '지하철 공지',
   holiday: '공휴일'
 }
 
