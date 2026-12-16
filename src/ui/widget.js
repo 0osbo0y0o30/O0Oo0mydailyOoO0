@@ -38,11 +38,31 @@ const PALETTE = {
   line: ['#E5E5EA', '#48484A'],
   btn: ['#E5E5EA', '#3A3A3C']
 }
+// 투명(유리) 배경: 배경화면이 비치고 iOS 가 유리 효과를 입힌다. 카드·버튼은 반투명으로(배경을 가리지 않게),
+// 배경화면 밝기를 알 수 없으므로 보조 글자는 대비를 높인다. [밝은 색, 어두운 색, 밝은 투명도, 어두운 투명도]
+const GLASS_PALETTE = {
+  sub: ['#3A3A3C', '#D1D1D6'],
+  card: ['#FFFFFF', '#FFFFFF', 0.32, 0.10],
+  line: ['#FFFFFF', '#FFFFFF', 0.55, 0.20],
+  btn: ['#FFFFFF', '#FFFFFF', 0.50, 0.20]
+}
+let glass = false
 const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
 
 function color (name) {
-  const p = PALETTE[name] || PALETTE.ink
-  return Color.dynamic(new Color(p[0]), new Color(p[1]))
+  const p = (glass && GLASS_PALETTE[name]) || PALETTE[name] || PALETTE.ink
+  return Color.dynamic(new Color(p[0], p[2] == null ? 1 : p[2]), new Color(p[1], p[3] == null ? 1 : p[3]))
+}
+
+/**
+ * 투명 배경을 쓸 수 있는지: Scriptable ListWidget.backgroundStyle = "transparent" 는 iOS 27.2 이상
+ * https://scriptable.app/docs/reference/listwidget
+ */
+function glassSupported () {
+  try {
+    const v = String(Device.systemVersion()).split('.').map(Number)
+    return v[0] > 27 || (v[0] === 27 && (v[1] || 0) >= 2)
+  } catch (e) { return false }
 }
 
 function font (size, weight) {
@@ -300,8 +320,11 @@ function routeBody (c, v, family) {
  * @param {string} family small|medium|large|extraLarge|extraLargePortrait
  */
 function buildWidget (v, family) {
+  glass = v.widgetBg === 'glass' && glassSupported()
   const w = new ListWidget()
   w.backgroundColor = color('bg')
+  // 투명(유리): 배경화면이 비치고 홈 화면 모양에 따라 iOS 가 유리 효과·테두리를 입힌다
+  if (glass) w.backgroundStyle = 'transparent'
   const base = URLScheme.forRunningScript()
   const appURL = section => base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir + (section ? '&section=' + section : '')
   // 카카오맵: 앱 길찾기 주소(kakaomap://) 우선, 없으면 응답의 웹 주소
@@ -359,4 +382,4 @@ function buildWidget (v, family) {
   return w
 }
 
-module.exports = { buildWidget, inkOn }
+module.exports = { buildWidget, inkOn, glassSupported }

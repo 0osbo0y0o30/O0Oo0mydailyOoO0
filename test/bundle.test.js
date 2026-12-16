@@ -53,7 +53,7 @@ function apiResponse (url) {
   return null
 }
 
-function makeEnv ({ nowMs, loc, widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+function makeEnv ({ iosVersion, nowMs, loc, widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
   const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
@@ -161,7 +161,8 @@ function makeEnv ({ nowMs, loc, widgetAction, web, family, oldScriptable, mode, 
     UITableRow,
     Alert,
     Notification,
-    Color: Object.assign(function Color (hex) { this.hex = hex }, { dynamic: (a, b) => ({ a, b }) }),
+    Color: Object.assign(function Color (hex, alpha) { this.hex = hex; this.alpha = alpha == null ? 1 : alpha }, { dynamic: (a, b) => ({ a, b }) }),
+    ...(iosVersion ? { Device: { systemVersion: () => iosVersion } } : {}),
     Font: { boldSystemFont: () => ({}), systemFont: () => ({}), semiboldSystemFont: () => ({}) },
     SFSymbol: { named: name => ({ image: { name }, applyFont () {} }) },
     Size: function Size (w, h) { this.w = w; this.h = h },
@@ -724,4 +725,30 @@ test('휴가 기간은 지우지 않고 바꿀 수 있다', async () => {
   await e.run()
   assert.ok(e.out.web.pages.some(p => p.includes('연차·휴가 기간 바꾸기 (2026-12-20 ~ 2026-12-22)') && p.includes('연차·휴가 기간 지우기')))
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(lib, 'day.json'), 'utf8')).leave, { from: '2026-12-21', to: '2026-12-24' })
+})
+
+test('위젯 배경 투명(유리): iOS 27.2 이상이면 배경화면이 비치고 카드는 반투명, 그 아래 버전은 기본', async () => {
+  const lib = withSettings({ places: PLACES, routes: { toWork: MINE }, widgetBg: 'glass' })
+  let e = makeEnv({ iosVersion: '27.2', mode: 'widget', family: 'medium', widgetParameter: '출근', libDir: lib })
+  await e.run()
+  const w = e.out.widget
+  assert.equal(w.backgroundStyle, 'transparent')
+  const card = w.stacks.find(st => st.url)
+  assert.ok(card.backgroundColor.a.alpha < 1 && card.backgroundColor.b.alpha < 1)
+  e = makeEnv({ iosVersion: '26.4', mode: 'widget', family: 'medium', widgetParameter: '출근', libDir: lib })
+  await e.run()
+  assert.equal(e.out.widget.backgroundStyle, undefined)
+  assert.equal(e.out.widget.stacks.find(st => st.url).backgroundColor.a.alpha, 1)
+  // 설정 기본값은 단색
+  e = makeEnv({ iosVersion: '27.2', mode: 'widget', family: 'medium', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await e.run()
+  assert.equal(e.out.widget.backgroundStyle, undefined)
+})
+
+test('앱 설정: 위젯 배경 바꾸기', async () => {
+  const lib = withSettings({ places: PLACES })
+  const e = makeEnv({ iosVersion: '27.2', mode: 'app', libDir: lib, web: ['settings', 'tog:bg', 'back'] })
+  await e.run()
+  assert.ok(e.out.web.pages.some(p => p.includes('위젯 배경') && p.includes('투명(유리)')))
+  assert.equal(JSON.parse(fs.readFileSync(path.join(lib, 'settings.json'), 'utf8')).widgetBg, 'glass')
 })
