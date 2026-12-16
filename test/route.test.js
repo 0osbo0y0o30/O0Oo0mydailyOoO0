@@ -198,3 +198,29 @@ test('버스 여러 개: 먼저 오는 버스를 타고, 다른 버스의 다음
   const q = R.timeline(route, [{ ok: false, error: 'x', names: ['100', '200'], times: [] }], NOW)
   assert.equal(q.legs[0].name, '100·200')
 })
+
+test('같은 정류장 묶기: 이름이 같고 80m 안인 다른 번호만, 가까운 순', () => {
+  const base = { provider: 'seoul', id: '1', name: '앞정류장' }
+  const found = [
+    { provider: 'seoul', id: '1', name: '앞정류장', lat: 37.5, lon: 127.0 },
+    { provider: 'seoul', id: '2', name: '앞정류장', lat: 37.5003, lon: 127.0 }, // 약 33m
+    { provider: 'seoul', id: '3', name: '앞정류장', lat: 37.5, lon: 127.0002 }, // 약 18m
+    { provider: 'seoul', id: '4', name: '앞정류장', lat: 37.502, lon: 127.0 }, // 약 220m
+    { provider: 'seoul', id: '5', name: '다른곳', lat: 37.5, lon: 127.0001 }
+  ]
+  const c = R.sameStopCandidates(found, base)
+  assert.equal(c.located, true)
+  assert.deepEqual(c.list.map(s => s.id), ['3', '2'])
+  assert.deepEqual(R.sameStopCandidates(found, { ...base, id: '9' }).list.map(s => s.id).sort(), ['1', '2', '3', '4'])
+})
+
+test('같은 정류장 묶기: 저장·정리·해제', () => {
+  const pinned = { legs: [{ type: 'BUS', from: '앞정류장', to: '환승역', names: ['100'], stop: { provider: 'seoul', id: '1', name: '앞정류장', no: '1' } }, { type: 'SUBWAY', from: '환승역', to: '도착역', names: ['2호선'] }], summary: '100 → 2호선' }
+  const s = { provider: 'seoul', id: '2', name: '앞정류장', no: '2' }
+  const p = R.setLegStops(pinned, 0, [s, s, pinned.legs[0].stop])
+  assert.deepEqual(p.legs[0].extraStops, [s]) // 중복·기본 정류장 제외
+  assert.deepEqual(R.legStops(p.legs[0]).map(x => x.id), ['1', '2'])
+  assert.equal(p.summary, '100 → 2호선')
+  assert.deepEqual(R.setLegNames(p, 0, ['100', '200']).legs[0].extraStops, [s]) // 버스 고르기에도 유지
+  assert.equal(R.setLegStops(p, 0, []).legs[0].extraStops, undefined)
+})

@@ -1,4 +1,4 @@
-// My Daily 0.6.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.7.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -18,7 +18,9 @@ const DEFAULT_SETTINGS = {
   // 주말·공휴일에는 자동 알림을 보내지 않음 (앱에서 "지금 보내기"는 항상 보냄)
   skipHolidays: true,
   // 위젯의 경로 카드를 누르면: 'app'(My Daily 경로 화면) | 'kakao'(카카오맵 경로)
-  widgetTap: 'app'
+  widgetTap: 'app',
+  // 앱 화면: 'html'(카드 화면, WebView) | 'list'(예전 목록 화면)
+  appView: 'html'
 }
 
 function cleanPlace (p) {
@@ -44,6 +46,7 @@ function mergeSettings (saved) {
   }
   if (typeof saved.skipHolidays === 'boolean') out.skipHolidays = saved.skipHolidays
   if (saved.widgetTap === 'kakao' || saved.widgetTap === 'app') out.widgetTap = saved.widgetTap
+  if (saved.appView === 'html' || saved.appView === 'list') out.appView = saved.appView
   return out
 }
 
@@ -149,7 +152,7 @@ async function currentLocation (timeoutS = 6) {
 }
 
 /** 서울·경기 정류장 동시 검색 → 가까운 순 (near 가 있으면) */
-async function searchBusStops (store, name, near) {
+async function searchBusStops (store, name, near, limit = 20) {
   const key = needKey()
   const guard = quotaGuard(store, new Date())
   const errors = []
@@ -169,7 +172,7 @@ async function searchBusStops (store, name, near) {
   guard.save()
   const all = [...a, ...b].map(s => ({ ...s, distance: near ? distanceM(near, s) : null }))
   if (near) all.sort((x, y) => (x.distance == null ? 1e12 : x.distance) - (y.distance == null ? 1e12 : y.distance))
-  return { stops: all.slice(0, 20), errors }
+  return { stops: all.slice(0, limit), errors }
 }
 
 /** 키 연결 테스트 → [{ label, ok, message }] */
@@ -333,25 +336,30 @@ function createSession (store, timeoutS = 12) {
         const stop = (saved && saved.stop) || await findBusStop(leg.stops[0], leg.start)
         if (!stop) throw new Error('정류장을 찾지 못함')
         const names = saved && saved.names.length ? saved.names : leg.vehicles.map(v => v.name)
+        // 한 정류장이 여러 번호로 나뉜 곳은 묶은 정류장도 같이 조회해 합친다 (기본 정류장 실패 시에만 오류)
+        const extra = saved && saved.stop ? (saved.extraStops || []) : []
         const b = await busArrivals(stop)
-        return { ok: true, times: R.busTimes(b.arrivals, names, b.fetchedAt), names }
+        const more = await Promise.all(extra.map(x => busArrivals(x).catch(() => null)))
+        const times = [b, ...more.filter(Boolean)].flatMap(x => R.busTimes(x.arrivals, names, x.fetchedAt)).sort((x, y) => x.at - y.at)
+        return { ok: true, times, names }
       } catch (e) {
         return { ok: false, times: [], error: clean(e), names: saved && saved.type === 'BUS' ? saved.names : null }
       }
     }))
   }
 
-  /** 정류장을 지나는 모든 노선 이름 (서울: 도착 정보 목록, 경기: 경유 노선 목록) */
-  function stopRoutes (stop) {
+  /** 정류장을 지나는 모든 노선 [{route, dest}] (서울: 도착 정보 목록, 경기: 경유 노선 목록) */
+  function stopRouteInfo (stop) {
     return once('routes:' + stop.provider + ':' + stop.id, async () => {
       if (!keys.dataGoKr) throw new Error('공공데이터포털 키 없음')
-      if (stop.provider === 'seoul') return (await busArrivals(stop)).arrivals.map(a => a.route)
+      if (stop.provider === 'seoul') return (await busArrivals(stop)).arrivals.map(a => ({ route: a.route, dest: a.dest }))
       guard.take('ggBus')
-      return B.parseGgRoutes(await http(B.ggRoutesUrl(keys.dataGoKr, stop.id), { timeoutS })).map(r => r.route)
+      return B.parseGgRoutes(await http(B.ggRoutesUrl(keys.dataGoKr, stop.id), { timeoutS }))
     })
   }
+  const stopRoutes = async stop => (await stopRouteInfo(stop)).map(r => r.route)
 
-  return { keys, routes, findBusStop, legRealtime, stopRoutes, save: () => guard.save(), usage: () => guard.usage() }
+  return { keys, routes, findBusStop, legRealtime, stopRoutes, stopRouteInfo, save: () => guard.save(), usage: () => guard.usage() }
 }
 
 /** 방향별 출발·도착 장소 */
@@ -413,15 +421,33 @@ async function pinRoute (store, route) {
   return { pinned: R.cleanPinned(pinned), unresolved }
 }
 
-/** 내 경로 버스 구간에서 고를 수 있는 노선: 정류장을 지나는 모든 노선 (이름 순, 중복 없이) */
-async function stopRouteNames (store, stop) {
+/** 내 경로 버스 구간에서 고를 수 있는 노선: 정류장(여러 곳이면 모두)을 지나는 모든 노선 (이름 순, 중복 없이) */
+async function stopRouteNames (store, stops) {
+  const list = (Array.isArray(stops) ? stops : [stops]).filter(Boolean)
   const ses = createSession(store, 10)
   try {
-    const names = await ses.stopRoutes(stop)
-    return [...new Set(names.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }))
+    const got = await Promise.all(list.map((s, i) => ses.stopRoutes(s).catch(e => { if (i === 0) throw e; return [] })))
+    return [...new Set(got.flat().filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }))
   } finally {
     ses.save()
   }
+}
+
+/**
+ * 같은 정류장 후보 (한 정류장이 데이터에서 여러 번호로 나뉜 곳).
+ * 기준 정류장 이름으로 검색 → 이름이 같고 가까운(80m) 다른 번호들 + 각 정류장의 노선·방향.
+ * @returns {Promise<{ located, list:[{provider,id,name,no,region,distance,routes:[{route,dest}]}], errors }>}
+ */
+async function sameStopCandidates (store, stop, radiusM = 80) {
+  const r = await searchBusStops(store, stop.name, null, 300)
+  const c = R.sameStopCandidates(r.stops, stop, radiusM)
+  const ses = createSession(store, 10)
+  try {
+    await Promise.all(c.list.slice(0, 5).map(async s => {
+      try { s.routes = await ses.stopRouteInfo(s) } catch (e) { s.routes = null }
+    }))
+  } finally { ses.save() }
+  return { located: c.located, list: c.list.slice(0, 5), errors: r.errors }
 }
 
 /**
@@ -486,7 +512,7 @@ async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.n
   }
 }
 
-module.exports = { stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+module.exports = { sameStopCandidates, stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
 
   },
   "holidays": function (module, exports, require) {
@@ -932,7 +958,7 @@ module.exports = { parseCoordinates, firstUrl, mercatorToWgs84, kakaoRouteURL }
 //   구간의 종류·탑승/하차 정류장 이름·노선 이름뿐이다(소요시간·좌표는 저장하지 않음).
 // - 데이터 종류를 항상 구분한다: 실시간(버스·지하철 도착 정보) / 추정(카카오 소요시간 기준) / 조회 불가.
 
-const { sameName, normRoute } = require('./transit/common')
+const { sameName, normRoute, distanceM } = require('./transit/common')
 const { legName } = require('./transit/kakao')
 const T = require('./time')
 
@@ -963,9 +989,15 @@ function cleanPinned (p) {
     if (!l || (l.type !== 'BUS' && l.type !== 'SUBWAY')) return null
     const leg = { type: l.type, from: str(l.from, 40), to: str(l.to, 40), names: Array.isArray(l.names) ? l.names.map(n => str(n, 20)).filter(Boolean).slice(0, 10) : [] }
     if (!leg.from) return null
-    const s = l.stop
-    if (l.type === 'BUS' && s && (s.provider === 'seoul' || s.provider === 'gg') && str(s.id, 20)) {
-      leg.stop = { provider: s.provider, id: str(s.id, 20), name: str(s.name, 40), no: str(s.no, 10) }
+    const okStop = s => s && (s.provider === 'seoul' || s.provider === 'gg') && str(s.id, 20)
+    const pick = s => ({ provider: s.provider, id: str(s.id, 20), name: str(s.name, 40), no: str(s.no, 10) })
+    if (l.type === 'BUS' && okStop(l.stop)) {
+      leg.stop = pick(l.stop)
+      // 한 정류장이 데이터에서 여러 번호로 나뉜 곳: 같이 조회할 정류장 (최대 2곳)
+      const seen = [leg.stop.provider + ':' + leg.stop.id]
+      const extra = (Array.isArray(l.extraStops) ? l.extraStops : []).filter(okStop).map(pick)
+        .filter(x => { const k = x.provider + ':' + x.id; if (seen.includes(k)) return false; seen.push(k); return true }).slice(0, 2)
+      if (extra.length) leg.extraStops = extra
     }
     legs.push(leg)
   }
@@ -1154,6 +1186,36 @@ function setLegNames (pinned, i, names) {
   return c
 }
 
+/** 버스 구간이 조회할 정류장들: 기본 정류장 + 같이 묶은 정류장 */
+function legStops (leg) {
+  return leg && leg.stop ? [leg.stop, ...(leg.extraStops || [])] : []
+}
+
+/** 버스 구간에 같이 조회할 정류장 지정 (빈 목록이면 묶음 해제) */
+function setLegStops (pinned, i, extraStops) {
+  const p = JSON.parse(JSON.stringify(pinned))
+  if (p.legs[i] && p.legs[i].type === 'BUS') p.legs[i].extraStops = extraStops || []
+  const c = cleanPinned(p)
+  if (c && pinned.summary) c.summary = pinned.summary
+  return c
+}
+
+/**
+ * 같은 정류장 후보: 검색 결과 중 기준 정류장과 이름이 같고 radiusM 안인 다른 번호들 (가까운 순).
+ * 길 건너편도 섞일 수 있어 자동으로 묶지 않고 사람이 고르게 한다.
+ * @param {Array<{provider,id,name,no,lat,lon}>} found
+ * @param {{provider,id,name}} base
+ */
+function sameStopCandidates (found, base, radiusM = 80) {
+  const me = (found || []).find(s => s.provider === base.provider && s.id === base.id)
+  const list = (found || []).filter(s => !(s.provider === base.provider && s.id === base.id) && sameName(s.name, base.name))
+    .map(s => ({ ...s, distance: me && Number.isFinite(me.lat) && Number.isFinite(s.lat) ? distanceM(me, s) : null }))
+  return {
+    located: !!me,
+    list: list.filter(s => s.distance == null ? !me : s.distance <= radiusM).sort((a, b) => (a.distance || 0) - (b.distance || 0))
+  }
+}
+
 // 노선 색 (서울 지하철 공식 노선색, 서울 버스 유형색). 색은 꾸밈일 뿐, 노선 이름 글자를 항상 같이 쓴다.
 const SUBWAY_COLORS = [
   [/^1호선/, '#0052A4'], [/^2호선/, '#00A84D'], [/^3호선/, '#EF7C1C'], [/^4호선/, '#00A5DE'], [/^5호선/, '#996CAC'],
@@ -1231,7 +1293,7 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
 
   },
   "secrets": function (module, exports, require) {
@@ -2210,10 +2272,11 @@ async function keyMenu (env, name) {
  * 후보: 지금 고른 것 + 카카오 경로에 나온 같은 정류장 버스 + 정류장을 지나는 모든 노선
  * @returns {Promise<string[]|null>} 취소하면 null
  */
-async function pickBuses (env, from, stop, current, kakaoNames) {
+async function pickBuses (env, from, stops, current, kakaoNames) {
   let stopNames = []
   let err = null
-  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stop) } catch (e) { err = Sec.safeMessage(e) } }
+  const stop = stops[0]
+  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stops) } catch (e) { err = Sec.safeMessage(e) } }
   const all = []
   for (const n of [...current, ...kakaoNames, ...stopNames]) if (n && !all.includes(n)) all.push(n)
   const sel = new Set(current)
@@ -2231,6 +2294,43 @@ async function pickBuses (env, from, stop, current, kakaoNames) {
     const n = all[i - 1]
     if (sel.has(n)) sel.delete(n)
     else sel.add(n)
+  }
+}
+
+/** 내 경로 버스 구간 메뉴: 탈 버스 고르기 / 같은 정류장 묶기 / 묶음 해제 */
+async function busLegMenu (env, state, i) {
+  const leg = env.settings().routes[state.dir].legs[i]
+  const extra = leg.extraStops || []
+  const opts = ['탈 버스 고르기']
+  if (leg.stop) opts.push('같은 정류장 묶기 (번호가 나뉜 곳)')
+  if (extra.length) opts.push('묶은 정류장 풀기')
+  const no = s => s.no ? ` (${s.no})` : ''
+  const msg = leg.stop ? `조회하는 정류장: ${R.legStops(leg).map(s => s.name + no(s)).join(', ')}` : '정류장을 찾지 못한 구간이에요'
+  const k = await K.choose(`버스 · ${leg.from}`, opts, msg)
+  if (k < 0) return
+  const save = fn => { const n = env.settings(); n.routes[state.dir] = fn(n.routes[state.dir]); env.saveSettings(n) }
+  if (opts[k] === '탈 버스 고르기') {
+    const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
+    const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
+    if (names) save(p => R.setLegNames(p, i, names))
+  } else if (opts[k] === '묶은 정류장 풀기') {
+    save(p => R.setLegStops(p, i, []))
+    await K.notice('풀었어요', `이제 ${leg.stop.name}${no(leg.stop)} 만 조회해요.`)
+  } else {
+    let r
+    try { r = await F.sameStopCandidates(env.store, leg.stop) } catch (e) { await K.notice('찾지 못했어요', Sec.safeMessage(e)); return }
+    const cand = r.list.filter(s => !extra.some(x => x.provider === s.provider && x.id === s.id))
+    if (!cand.length) {
+      await K.notice('묶을 정류장이 없어요', `"${leg.stop.name}" 과 이름이 같은 다른 번호가 80m 안에 없어요.` + (r.errors.length ? `\n(${r.errors.join(', ')})` : ''))
+      return
+    }
+    const routesText = s => !s.routes ? '노선 조회 실패' : s.routes.slice(0, 4).map(x => x.route + (x.dest ? `→${x.dest}` : '')).join(', ') + (s.routes.length > 4 ? ` 외 ${s.routes.length - 4}` : '')
+    const j = await K.choose('같은 정류장 고르기', cand.map(s => `${s.name}${no(s)}${s.distance != null ? ' · ' + Math.round(s.distance) + 'm' : ''} — ${routesText(s)}`),
+      `지금 정류장: ${leg.stop.name}${no(leg.stop)}\n길 건너편도 같은 이름이라 섞여 나와요. 노선 방향(→)이 지금 정류장과 같은지, 카카오맵의 정류장 번호와 같은지 확인하고 고르세요.`)
+    if (j < 0) return
+    const s = cand[j]
+    save(p => R.setLegStops(p, i, [...extra, { provider: s.provider, id: s.id, name: s.name, no: s.no }]))
+    await K.notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 오는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.`)
   }
 }
 
@@ -2258,7 +2358,7 @@ async function pin (env, dir, route, allRoutes) {
     if (leg.type !== 'BUS') continue
     const kakao = R.busCandidates(allRoutes || [route], leg.from, leg.to)
     if (!leg.stop && kakao.length <= leg.names.length) continue
-    const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
+    const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
     if (names) saved = R.setLegNames(saved, i, names)
   }
   const s = env.settings()
@@ -2380,6 +2480,7 @@ function render (env, table, state) {
   const dirLabel = R.DIR_LABEL[state.dir]
   const pinned = s.routes[state.dir]
 
+  if (state.mode === 'settings') { renderSettings(env, table, state, s, run); table.reload(); return }
   // 위젯 날씨 카드로 열면 날씨를 맨 위에
   if (state.section === 'weather') { renderWeather(table, state); K.space(table) }
   K.header(table, '경로', '출퇴근 · 버스·지하철 실시간')
@@ -2411,16 +2512,10 @@ function render (env, table, state) {
   if (pinned) {
     pinned.legs.forEach((leg, i) => {
       if (leg.type !== 'BUS') return
-      K.kv(table, `버스 · ${leg.from}`, leg.names.join(' · ') || '–', {
-        note: leg.names.length > 1 ? '먼저 오는 차로 계산 · 누르면 버스 고르기' : '누르면 이 정류장에서 탈 버스 추가',
-        onSelect: run(async () => {
-          const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
-          const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
-          if (!names) return
-          const n = env.settings()
-          n.routes[state.dir] = R.setLegNames(n.routes[state.dir], i, names)
-          env.saveSettings(n)
-        })
+      const extra = (leg.extraStops || []).length
+      K.kv(table, `버스 · ${leg.from}${extra ? ` (+${extra}곳)` : ''}`, leg.names.join(' · ') || '–', {
+        note: (leg.names.length > 1 ? '먼저 오는 차로 계산' : '탈 버스 추가') + (extra ? ' · 묶은 정류장도 같이 조회' : '') + ' · 누르면 메뉴',
+        onSelect: run(async () => busLegMenu(env, state, i))
       })
     })
   }
@@ -2428,6 +2523,13 @@ function render (env, table, state) {
   K.action(table, `지금 ${dirLabel} 알림 보내기`, run(async () => { state.last = await env.sendNow(state.dir) }), { sub: '알림이 잘 오는지 확인' })
   if (state.last) K.line(table, state.last.title + '\n' + state.last.body, { small: true, height: Math.min(260, 36 + state.last.body.split('\n').length * 18) })
 
+  renderSettings(env, table, state, s, run)
+  table.reload()
+}
+
+/** 설정 구획들 (목록 화면 아래쪽, 카드 화면의 "설정") */
+function renderSettings (env, table, state, s, run) {
+  if (state.mode === 'settings') K.header(table, '설정', '닫으면 카드 화면으로 돌아가요')
   K.space(table)
   K.header(table, '장소')
   for (const w of ['home', 'work']) {
@@ -2456,6 +2558,13 @@ function render (env, table, state) {
     onSelect: run(async () => { const n = env.settings(); n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'; env.saveSettings(n) })
   })
 
+  K.space(table)
+  K.header(table, '앱 화면')
+  K.kv(table, '앱을 열면', s.appView === 'list' ? '목록 화면' : '카드 화면', {
+    note: '누르면 바꾸기 · 다음에 앱을 열 때부터 적용',
+    onSelect: run(async () => { const n = env.settings(); n.appView = n.appView === 'list' ? 'html' : 'list'; env.saveSettings(n) })
+  })
+
   if (env.store.hasLegacy()) {
     K.space(table)
     K.action(table, '예전 버전 데이터 지우기', run(async () => {
@@ -2472,7 +2581,6 @@ function render (env, table, state) {
   K.kv(table, '업데이트', st.text, { tone: st.level === 'warn' ? 'caution' : st.level === 'ok' ? 'ok' : 'sub' })
   K.kv(table, '로더', (ctx.loader && ctx.loader.version) || '–', { note: ctx.usedFallback ? '받아 둔 버전으로 실행 중' : null })
   K.kv(table, '오늘 호출 수', env.usage())
-  table.reload()
 }
 
 async function load (env, table, state) {
@@ -2492,10 +2600,64 @@ async function load (env, table, state) {
   render(env, table, state)
 }
 
+/** 카드 화면(HTML)에서 쓰는 동작들 */
+function homeActions (env) {
+  const kakaoOf = state => {
+    const ends = F.endsFor(env.settings(), state.dir)
+    return kakaoRouteURL(ends.from, ends.to) || (state.result && state.result.landingURL)
+  }
+  return {
+    async load (state) {
+      const s = env.settings()
+      if (!s.places.home || !s.places.work || !Sec.has('kakao')) {
+        return { ok: false, error: !Sec.has('kakao') ? '카카오 키를 먼저 넣어 주세요 (오른쪽 위 설정)' : '집·회사 위치를 먼저 지정해 주세요 (오른쪽 위 설정)', list: [] }
+      }
+      return F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all' })
+    },
+    weather: () => env.weather ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })) : Promise.resolve({ ok: false, error: '날씨 없음' }),
+    choice: (state, i) => state.result && state.result.list[i] ? choiceMenu(env, state, state.result.list[i]) : false,
+    bus: (state, i) => busLegMenu(env, state, i),
+    pickAll: state => pickFromAll(env, state),
+    async unpin (dir) {
+      const pinned = env.settings().routes[dir]
+      if (!pinned) { await K.notice('내 경로가 없어요', '위 경로 카드를 누르거나 "전체 경로에서 고르기"로 지정하세요.'); return false }
+      if (!await K.confirm('내 경로 해제', pinned.summary, '해제', true)) return false
+      const n = env.settings(); n.routes[dir] = null; env.saveSettings(n)
+      return true
+    },
+    async kakao (state) {
+      const u = kakaoOf(state)
+      if (u) Safari.open(u)
+      else await K.notice('집·회사 위치를 먼저 지정해 주세요')
+    },
+    notify: dir => env.sendNow(dir),
+    // 설정(목록 방식)을 위에 띄우고, 닫으면 바뀐 게 있는지 돌려준다
+    async settings (dir) {
+      const before = JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+      const table = new UITable()
+      table.showSeparators = true
+      const state = { mode: 'settings', dir, result: null, last: null }
+      render(env, table, state)
+      await table.present(false)
+      return before !== JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+    }
+  }
+}
+
 async function runApp (env, dir, section) {
+  dir = dir || R.dirOf(Date.now())
+  // 카드 화면 (WebView). 없거나 실패하면 목록 화면으로
+  if (env.settings().appView !== 'list' && typeof WebView !== 'undefined') {
+    try {
+      await require('./home').runHome(env, homeActions(env), dir, section)
+      return
+    } catch (e) {
+      console.error('카드 화면 실패, 목록 화면으로: ' + Sec.safeMessage(e))
+    }
+  }
   const table = new UITable()
   table.showSeparators = true
-  const state = { section: section === 'weather' ? 'weather' : 'route', dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
+  const state = { section: section === 'weather' ? 'weather' : 'route', dir, result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
   render(env, table, state)
   const shown = table.present(false)
   const wx = env.weather
@@ -2507,6 +2669,240 @@ async function runApp (env, dir, section) {
 }
 
 module.exports = { runApp, render, savePlaceFromText }
+
+  },
+  "ui/home": function (module, exports, require) {
+// 앱 홈 화면 — HTML 카드 화면 (Scriptable WebView)
+//
+// 구성: 방향 탭 · 날씨 카드 · 경로 카드(내 경로·추천·최단) · 내 경로 관리 카드 · 설정
+// 규칙: 카드는 한 겹, 카드 안에는 노선 배지 같은 작은 표식만. 색만으로 상태를 구분하지 않는다
+// (실시간/추정/막차 글자, 화살표 + "추워요" 같은 글자). 이모지 없음, 아이콘은 SVG.
+//
+// 화면과 스크립트 사이: 누를 수 있는 곳에 data-a="동작" 을 달고,
+// evaluateJavaScript(…, true) 로 첫 누름을 기다렸다가 completion(동작) 으로 받는다.
+// 동작을 처리한 뒤에는 화면 전체를 다시 그린다(loadHTML) → 페이지마다 기다림은 한 번.
+// 키·좌표는 화면에 넣지 않는다 (정류장·역 이름, 시각만).
+//
+// 문서: https://scriptable.app/docs/reference/webview
+
+const R = require('../route')
+const W = require('../weather')
+const { formatTime } = require('../time')
+const { inkOn } = require('./widget')
+
+const hm = ms => formatTime(new Date(ms))
+
+function esc (s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+}
+
+const ICON = {
+  refresh: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+  up: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  down: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  same: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 4.5h8M2 7.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  chevron: '<svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+}
+
+const CSS = `
+:root{--bg:#F2F2F7;--card:#FFFFFF;--line:#E5E5EA;--ink:#1C1C1E;--sub:#6C6C70;--accent:#4B49C9;--ok:#1E7B34;--caution:#7A5600;--danger:#C4231A;--warm:#B24A00;--cold:#0A5BC4;--chip:#EEEEF3;--seg:#E3E3E8;--onaccent:#FFFFFF}
+@media (prefers-color-scheme:dark){:root{--bg:#000000;--card:#1C1C1E;--line:#38383A;--ink:#F2F2F7;--sub:#AEAEB2;--accent:#A5A3FF;--ok:#30D158;--caution:#FFD60A;--danger:#FF6961;--warm:#FF9F0A;--cold:#64B5FF;--chip:#2C2C2E;--seg:#1C1C1E;--onaccent:#1C1C1E}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system,system-ui,sans-serif;padding:16px 16px 40px}
+.top{display:flex;align-items:center;gap:10px;margin:4px 0 14px}
+.seg{flex:1;display:flex;background:var(--seg);border-radius:12px;padding:3px}
+.seg b{flex:1;text-align:center;padding:8px 0;border-radius:9px;font-weight:600;color:var(--sub)}
+.seg b.on{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.ib{width:40px;height:40px;border-radius:12px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--sub)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px}
+.card[data-a]:active,.row[data-a]:active,.ib:active,.btn:active{opacity:.55}
+.h{font-size:13px;font-weight:600;color:var(--accent);margin:0 0 6px;display:flex;justify-content:space-between;align-items:center}
+.h small{font-weight:400;color:var(--sub)}
+.big{font-size:30px;font-weight:700;letter-spacing:-.5px;line-height:1.1}
+.sub{color:var(--sub);font-size:14px}
+.tiny{color:var(--sub);font-size:12px}
+.flex{display:flex;align-items:center;gap:8px}
+.sp{flex:1}
+.pill{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--chip);color:var(--ink);margin-right:4px}
+.pill.mine{background:var(--accent);color:var(--onaccent)}
+.count{text-align:right}
+.count b{display:block;font-size:22px;font-weight:700;color:var(--accent)}
+.count.hot b{color:var(--danger)}
+.legs{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.leg{display:flex;align-items:center;gap:8px;padding:5px 0}
+.badge{font-size:12px;font-weight:700;padding:2px 7px;border-radius:6px;min-width:24px;text-align:center;white-space:nowrap}
+.leg .st{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.leg .t{font-weight:600;font-variant-numeric:tabular-nums}
+.leg .k{width:38px;text-align:right;font-size:12px;font-weight:600}
+.alt{font-size:12px;color:var(--sub);margin:-2px 0 2px 40px}
+.est{color:var(--sub)}
+.ok{color:var(--ok)}.caution{color:var(--caution)}.danger{color:var(--danger)}.warm{color:var(--warm)}.cold{color:var(--cold)}.same{color:var(--sub)}
+.temp{font-size:44px;font-weight:700;letter-spacing:-1px;line-height:1}
+.wx{display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin-top:12px;font-size:14px}
+.wx span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
+.note{margin-top:10px;font-size:15px}
+.row{display:flex;align-items:center;gap:8px;padding:11px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row .v{color:var(--sub);text-align:right;max-width:55%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row svg{color:var(--sub)}
+.btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.btn{flex:1;min-width:120px;text-align:center;padding:11px 8px;border-radius:12px;background:var(--chip);font-weight:600;font-size:15px}
+.msg{padding:14px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:12px}
+.foot{font-size:12px;color:var(--sub);text-align:center;margin-top:16px;line-height:1.6}
+`
+
+// 남은 시간 표시를 1분마다 갱신 (화면을 다시 그리지 않아도)
+const PAGE_JS = `
+function tick(){var n=Date.now();document.querySelectorAll('[data-leave]').forEach(function(el){var m=Math.round((+el.dataset.leave-n)/60000);var b=el.querySelector('b');if(m>=1){b.textContent=m+'분 후';el.classList.toggle('hot',m<5)}else{b.textContent='지금';el.classList.add('hot')}})}
+tick();setInterval(tick,15000);
+`
+
+const KIND_CLASS = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
+
+function badge (l) {
+  const st = R.lineStyle(l)
+  return `<span class="badge" style="background:${st.color};color:${inkOn(st.color)}">${esc(st.label)}</span>`
+}
+
+function legHTML (l) {
+  const kind = R.kindLabel(l)
+  const est = l.kind !== 'realtime'
+  return `<div class="leg">${badge(l)}<span class="st${est ? ' est' : ''}">${esc(l.from)}</span><span class="t${est ? ' est' : ''}">${hm(l.boardAt)}</span><span class="k ${KIND_CLASS[kind]}">${kind}</span></div>` +
+    (l.alt ? `<div class="alt">다음 ${esc(l.alt.name)} ${hm(l.alt.at)}</div>` : est && l.note ? `<div class="alt">${esc(l.note)}</div>` : '')
+}
+
+function routeCard (ch, i, nowMs) {
+  const pills = ch.labels.map(x => `<span class="pill${x === '내 경로' ? ' mine' : ''}">${esc(x)}</span>`).join('')
+  const p = ch.plan
+  if (!p) {
+    return `<div class="card" data-a="choice:${i}"><div>${pills}</div><div class="big" style="margin-top:8px">${hm(nowMs + ch.route.totalSec * 1000)} 도착</div><div class="sub">${esc(ch.route.summary)} · 카카오 예상 ${ch.route.totalMin}분</div></div>`
+  }
+  const est = p.legs.some(l => l.kind !== 'realtime')
+  const live = p.firstRealtime && p.leaveBy - nowMs >= 60000
+  const go = live ? `${hm(p.leaveBy)} 출발` : '지금 출발'
+  const right = live
+    ? `<div class="count" data-leave="${p.leaveBy}"><b>${Math.round((p.leaveBy - nowMs) / 60000)}분 후</b><span class="tiny">출발까지</span></div>`
+    : `<div class="count"><b style="color:var(--${est ? 'caution' : 'danger'})">${est ? '추정' : '지금'}</b><span class="tiny">${est ? '카카오 소요시간' : '출발'}</span></div>`
+  return `<div class="card" data-a="choice:${i}">
+<div class="flex"><div>${pills}</div></div>
+<div class="flex" style="margin-top:8px"><div class="sp"><div class="big${live ? '' : ' danger'}">${go}</div>
+<div class="sub">${hm(p.arriveAt)} 도착 · ${p.minutes}분${est ? ' · 일부 추정' : ''}</div></div>${right}</div>
+<div class="legs">${p.legs.map(legHTML).join('')}</div></div>`
+}
+
+function weatherCard (wx) {
+  if (!wx) return '<div class="msg sub">날씨 조회 중…</div>'
+  if (!wx.ok) return `<div class="msg danger">날씨 조회 불가 (${esc(wx.error)})</div>`
+  const b = wx.brief
+  const h = b.headline
+  const arrow = h.tone === 'warm' ? ICON.up : h.tone === 'cold' ? ICON.down : ICON.same
+  const um = b.umbrella
+  const umItems = um.items.length ? um.items.map(i => `${i.name} ${W.UMBRELLA[i.state].label.replace(/ (권장|주의)$/, '')}`).join(' · ') : ''
+  const rows = b.table.map(r => {
+    const diff = r.diff == null ? '' : ` <span class="${r.tone}">(${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}°)</span>`
+    return `<span class="sub">${esc(r.name)}</span><span><b>${W.deg(r.cur)}</b> <span class="sub">${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)}</span>${diff}</span>`
+  }).join('')
+  return `<div class="card" id="weather">
+<div class="h">날씨<small>${esc(wx.place ? wx.place + ' 기준 · ' : '')}${hm(wx.fetchedAt)} 조회${wx.stale ? ' (지난 자료)' : ''}</small></div>
+<div class="flex"><span class="temp">${W.deg(b.now.temp)}</span><div class="sp"><div style="font-weight:600">${esc(b.now.sky.word)}</div><div class="sub">체감 ${W.deg(b.now.feel)}${b.now.wind != null ? ' · 바람 ' + Math.round(b.now.wind) + 'm/s' : ''}</div></div>
+<div style="text-align:right"><div style="font-weight:600">${W.deg(b.hi)} / ${W.deg(b.lo)}</div><div class="tiny">${esc(b.dayLabel)} 최고 / 최저</div></div></div>
+<div class="note ${h.tone}" style="font-weight:600">${arrow} ${esc(h.text)}</div>
+<div class="note"><span style="font-weight:600" class="${um.level >= 2 ? 'cold' : ''}">${esc(um.label)}</span>${umItems ? ` <span class="sub">· ${esc(umItems)}</span>` : ''}${b.rain ? ` <span class="sub">· ${esc(b.rain.text)}</span>` : ''}</div>
+${b.outfit ? `<div class="note">${esc(b.outfit.lines[0])}<div class="sub">${esc(b.outfit.lines[1] || '')}</div></div>` : ''}
+<div class="wx">${rows}</div>
+<div class="tiny" style="margin-top:8px">Open-Meteo 예보 · ${b.evening ? '내일과 오늘' : '오늘과 어제'} 같은 시각 비교 · 어제 값은 관측이 아닌 모델값</div></div>`
+}
+
+function mineCard (settings, dir, state) {
+  const pinned = settings.routes[dir]
+  const label = R.DIR_LABEL[dir]
+  const rows = []
+  rows.push(`<div class="row" data-a="unpin"><span>내 경로</span><span class="sp"></span><span class="v">${pinned ? esc(pinned.summary) : '미지정'}</span>${ICON.chevron}</div>`)
+  if (pinned) {
+    pinned.legs.forEach((leg, i) => {
+      if (leg.type !== 'BUS') return
+      const extra = (leg.extraStops || []).length
+      rows.push(`<div class="row" data-a="bus:${i}"><span>버스 · ${esc(leg.from)}${extra ? ` <span class="tiny">(+${extra}곳 묶음)</span>` : ''}</span><span class="sp"></span><span class="v">${esc(leg.names.join(' · ') || '–')}</span>${ICON.chevron}</div>`)
+    })
+  }
+  return `<div class="card"><div class="h">${label} 내 경로<small>알림·위젯에 나오는 경로</small></div>${rows.join('')}
+<div class="btns"><span class="btn" data-a="pickAll">전체 경로에서 고르기</span><span class="btn" data-a="kakao">카카오맵에서 열기</span><span class="btn" data-a="notify">${label} 알림 보내기</span></div>
+${state.last ? `<div class="tiny" style="margin-top:10px;white-space:pre-line">${esc(state.last.title + '\n' + state.last.body)}</div>` : ''}</div>`
+}
+
+/**
+ * 홈 화면 HTML (순수 함수)
+ * @param {object} state { dir, section, result, loading, weather, last }
+ * @param {object} settings
+ * @param {number} nowMs
+ */
+function homeHTML (state, settings, nowMs) {
+  const res = state.result
+  const parts = []
+  parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
+<span class="ib" data-a="refresh" aria-label="새로고침">${ICON.refresh}</span><span class="ib" data-a="settings" aria-label="설정">${ICON.gear}</span></div>`)
+  const routes = []
+  routes.push(`<div class="h" style="margin:2px 4px 8px">${state.dir === 'toWork' ? '집 → 회사' : '회사 → 집'}<small>${res && res.fetchedAt && !state.loading ? hm(res.fetchedAt) + ' 조회' : ''}</small></div>`)
+  if (state.loading) routes.push('<div class="msg sub">경로 조회 중…</div>')
+  else if (res && !res.ok) routes.push(`<div class="msg danger">경로 조회 불가 (${esc(res.error)})</div>`)
+  else if (res) {
+    if (res.mineMissing) routes.push('<div class="msg caution">이번 조회에서 내 경로를 못 찾았어요 (카카오 경로 목록에 없음)</div>')
+    res.list.forEach((ch, i) => routes.push(routeCard(ch, i, res.fetchedAt || nowMs)))
+  }
+  const wx = weatherCard(state.weather)
+  if (state.section === 'weather') parts.push(wx, ...routes)
+  else parts.push(...routes, wx)
+  parts.push(mineCard(settings, state.dir, state))
+  parts.push('<div class="foot">경로 카드를 누르면 내 경로 지정·카카오맵<br>실시간: 버스·지하철 도착 정보 · 추정: 카카오 소요시간 기준</div>')
+  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><meta name="color-scheme" content="light dark"><style>${CSS}</style></head><body>${parts.join('\n')}<script>${PAGE_JS}</script></body></html>`
+}
+
+// 첫 누름을 기다렸다가 동작 이름을 돌려준다 (페이지마다 한 번)
+const WAIT_JS = `
+document.addEventListener('click', function (e) {
+  var el = e.target.closest('[data-a]');
+  if (!el || window.__sent) return;
+  window.__sent = true;
+  el.style.opacity = '0.5';
+  completion(el.getAttribute('data-a'));
+});
+`
+
+/**
+ * 홈 화면 실행 (Scriptable). 화면을 닫으면 끝난다.
+ * @param {object} env
+ * @param {object} act { load(state), weather(), choice(state, i), bus(state, i), pickAll(state), notify(dir), kakao(dir), unpin(dir), settings(dir) } — 모두 app.js 에서
+ */
+async function runHome (env, act, dir, section) {
+  const state = { section: section === 'weather' ? 'weather' : 'route', dir, result: null, loading: true, weather: null, last: null }
+  const wv = new WebView()
+  const draw = () => wv.loadHTML(homeHTML(state, env.settings(), Date.now()))
+  await draw()
+  let closed = false
+  const shown = wv.present(true).then(() => { closed = true; return 'close' })
+  const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String(e && e.message || e) } })
+  const loadRoute = async () => {
+    state.loading = true
+    await draw()
+    try { state.result = await act.load(state) } finally { state.loading = false }
+  }
+  await loadRoute()
+  await wx
+  for (;;) {
+    if (closed) break
+    await draw()
+    const a = await Promise.race([shown, wv.evaluateJavaScript(WAIT_JS, true).catch(() => 'close')])
+    if (a === 'close' || closed) break
+    const [name, arg] = String(a).split(':')
+    if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute() } } else if (name === 'refresh') await loadRoute()
+    else if (name === 'settings') { if (await act.settings(state.dir)) await loadRoute() } else if (name === 'choice') { if (await act.choice(state, Number(arg))) await loadRoute() } else if (name === 'bus') await act.bus(state, Number(arg))
+    else if (name === 'pickAll') { if (await act.pickAll(state)) await loadRoute() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await loadRoute() } else if (name === 'kakao') await act.kakao(state)
+    else if (name === 'notify') state.last = await act.notify(state.dir)
+  }
+}
+
+module.exports = { homeHTML, runHome, esc, WAIT_JS }
 
   },
   "ui/kit": function (module, exports, require) {
@@ -2866,8 +3262,9 @@ function card (w, url, pad) {
   outer.backgroundColor = color('card')
   outer.borderColor = color('line')
   outer.borderWidth = 1
-  outer.cornerRadius = 12
-  outer.setPadding(pad, pad + 2, pad, pad + 2)
+  // 위젯 모서리(약 22pt)와 같은 중심의 곡선이 되도록: 카드 곡률 ≈ 위젯 곡률 − 바깥 여백(8)
+  outer.cornerRadius = 15
+  outer.setPadding(pad, pad + 4, pad, pad + 4)
   if (url) outer.url = url
   const inner = outer.addStack()
   inner.layoutVertically()
@@ -2894,9 +3291,10 @@ function refreshIcon (parent) {
 }
 
 /** 맨 아래 줄: 왼쪽 조회 시각, 오른쪽 아래 새로고침 아이콘 */
-function footer (w, label) {
+function footer (w, label, inset = 0) {
   const f = w.addStack()
   f.bottomAlignContent()
+  if (inset) f.setPadding(0, inset, 0, inset - 2)
   const t = f.addStack()
   f.addSpacer()
   const ok = refreshIcon(f)
@@ -2976,7 +3374,7 @@ function buildWidget (v, family) {
     footer(w, `${hm(v.fetchedAt)} 조회`)
   } else {
     w.url = appURL()
-    w.setPadding(medium ? 8 : 12, medium ? 10 : 12, medium ? 6 : 10, medium ? 10 : 12)
+    w.setPadding(8, 8, medium ? 6 : 8, 8)
     if (large) {
       weatherRows(card(w, appURL('weather'), 10), v.weather, !tall)
       w.addSpacer(8)
@@ -2988,7 +3386,7 @@ function buildWidget (v, family) {
     }
     w.addSpacer()
     const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`)
+    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6)
   }
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)

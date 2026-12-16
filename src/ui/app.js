@@ -132,10 +132,11 @@ async function keyMenu (env, name) {
  * 후보: 지금 고른 것 + 카카오 경로에 나온 같은 정류장 버스 + 정류장을 지나는 모든 노선
  * @returns {Promise<string[]|null>} 취소하면 null
  */
-async function pickBuses (env, from, stop, current, kakaoNames) {
+async function pickBuses (env, from, stops, current, kakaoNames) {
   let stopNames = []
   let err = null
-  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stop) } catch (e) { err = Sec.safeMessage(e) } }
+  const stop = stops[0]
+  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stops) } catch (e) { err = Sec.safeMessage(e) } }
   const all = []
   for (const n of [...current, ...kakaoNames, ...stopNames]) if (n && !all.includes(n)) all.push(n)
   const sel = new Set(current)
@@ -153,6 +154,43 @@ async function pickBuses (env, from, stop, current, kakaoNames) {
     const n = all[i - 1]
     if (sel.has(n)) sel.delete(n)
     else sel.add(n)
+  }
+}
+
+/** 내 경로 버스 구간 메뉴: 탈 버스 고르기 / 같은 정류장 묶기 / 묶음 해제 */
+async function busLegMenu (env, state, i) {
+  const leg = env.settings().routes[state.dir].legs[i]
+  const extra = leg.extraStops || []
+  const opts = ['탈 버스 고르기']
+  if (leg.stop) opts.push('같은 정류장 묶기 (번호가 나뉜 곳)')
+  if (extra.length) opts.push('묶은 정류장 풀기')
+  const no = s => s.no ? ` (${s.no})` : ''
+  const msg = leg.stop ? `조회하는 정류장: ${R.legStops(leg).map(s => s.name + no(s)).join(', ')}` : '정류장을 찾지 못한 구간이에요'
+  const k = await K.choose(`버스 · ${leg.from}`, opts, msg)
+  if (k < 0) return
+  const save = fn => { const n = env.settings(); n.routes[state.dir] = fn(n.routes[state.dir]); env.saveSettings(n) }
+  if (opts[k] === '탈 버스 고르기') {
+    const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
+    const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
+    if (names) save(p => R.setLegNames(p, i, names))
+  } else if (opts[k] === '묶은 정류장 풀기') {
+    save(p => R.setLegStops(p, i, []))
+    await K.notice('풀었어요', `이제 ${leg.stop.name}${no(leg.stop)} 만 조회해요.`)
+  } else {
+    let r
+    try { r = await F.sameStopCandidates(env.store, leg.stop) } catch (e) { await K.notice('찾지 못했어요', Sec.safeMessage(e)); return }
+    const cand = r.list.filter(s => !extra.some(x => x.provider === s.provider && x.id === s.id))
+    if (!cand.length) {
+      await K.notice('묶을 정류장이 없어요', `"${leg.stop.name}" 과 이름이 같은 다른 번호가 80m 안에 없어요.` + (r.errors.length ? `\n(${r.errors.join(', ')})` : ''))
+      return
+    }
+    const routesText = s => !s.routes ? '노선 조회 실패' : s.routes.slice(0, 4).map(x => x.route + (x.dest ? `→${x.dest}` : '')).join(', ') + (s.routes.length > 4 ? ` 외 ${s.routes.length - 4}` : '')
+    const j = await K.choose('같은 정류장 고르기', cand.map(s => `${s.name}${no(s)}${s.distance != null ? ' · ' + Math.round(s.distance) + 'm' : ''} — ${routesText(s)}`),
+      `지금 정류장: ${leg.stop.name}${no(leg.stop)}\n길 건너편도 같은 이름이라 섞여 나와요. 노선 방향(→)이 지금 정류장과 같은지, 카카오맵의 정류장 번호와 같은지 확인하고 고르세요.`)
+    if (j < 0) return
+    const s = cand[j]
+    save(p => R.setLegStops(p, i, [...extra, { provider: s.provider, id: s.id, name: s.name, no: s.no }]))
+    await K.notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 오는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.`)
   }
 }
 
@@ -180,7 +218,7 @@ async function pin (env, dir, route, allRoutes) {
     if (leg.type !== 'BUS') continue
     const kakao = R.busCandidates(allRoutes || [route], leg.from, leg.to)
     if (!leg.stop && kakao.length <= leg.names.length) continue
-    const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
+    const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
     if (names) saved = R.setLegNames(saved, i, names)
   }
   const s = env.settings()
@@ -302,6 +340,7 @@ function render (env, table, state) {
   const dirLabel = R.DIR_LABEL[state.dir]
   const pinned = s.routes[state.dir]
 
+  if (state.mode === 'settings') { renderSettings(env, table, state, s, run); table.reload(); return }
   // 위젯 날씨 카드로 열면 날씨를 맨 위에
   if (state.section === 'weather') { renderWeather(table, state); K.space(table) }
   K.header(table, '경로', '출퇴근 · 버스·지하철 실시간')
@@ -333,16 +372,10 @@ function render (env, table, state) {
   if (pinned) {
     pinned.legs.forEach((leg, i) => {
       if (leg.type !== 'BUS') return
-      K.kv(table, `버스 · ${leg.from}`, leg.names.join(' · ') || '–', {
-        note: leg.names.length > 1 ? '먼저 오는 차로 계산 · 누르면 버스 고르기' : '누르면 이 정류장에서 탈 버스 추가',
-        onSelect: run(async () => {
-          const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
-          const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
-          if (!names) return
-          const n = env.settings()
-          n.routes[state.dir] = R.setLegNames(n.routes[state.dir], i, names)
-          env.saveSettings(n)
-        })
+      const extra = (leg.extraStops || []).length
+      K.kv(table, `버스 · ${leg.from}${extra ? ` (+${extra}곳)` : ''}`, leg.names.join(' · ') || '–', {
+        note: (leg.names.length > 1 ? '먼저 오는 차로 계산' : '탈 버스 추가') + (extra ? ' · 묶은 정류장도 같이 조회' : '') + ' · 누르면 메뉴',
+        onSelect: run(async () => busLegMenu(env, state, i))
       })
     })
   }
@@ -350,6 +383,13 @@ function render (env, table, state) {
   K.action(table, `지금 ${dirLabel} 알림 보내기`, run(async () => { state.last = await env.sendNow(state.dir) }), { sub: '알림이 잘 오는지 확인' })
   if (state.last) K.line(table, state.last.title + '\n' + state.last.body, { small: true, height: Math.min(260, 36 + state.last.body.split('\n').length * 18) })
 
+  renderSettings(env, table, state, s, run)
+  table.reload()
+}
+
+/** 설정 구획들 (목록 화면 아래쪽, 카드 화면의 "설정") */
+function renderSettings (env, table, state, s, run) {
+  if (state.mode === 'settings') K.header(table, '설정', '닫으면 카드 화면으로 돌아가요')
   K.space(table)
   K.header(table, '장소')
   for (const w of ['home', 'work']) {
@@ -378,6 +418,13 @@ function render (env, table, state) {
     onSelect: run(async () => { const n = env.settings(); n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'; env.saveSettings(n) })
   })
 
+  K.space(table)
+  K.header(table, '앱 화면')
+  K.kv(table, '앱을 열면', s.appView === 'list' ? '목록 화면' : '카드 화면', {
+    note: '누르면 바꾸기 · 다음에 앱을 열 때부터 적용',
+    onSelect: run(async () => { const n = env.settings(); n.appView = n.appView === 'list' ? 'html' : 'list'; env.saveSettings(n) })
+  })
+
   if (env.store.hasLegacy()) {
     K.space(table)
     K.action(table, '예전 버전 데이터 지우기', run(async () => {
@@ -394,7 +441,6 @@ function render (env, table, state) {
   K.kv(table, '업데이트', st.text, { tone: st.level === 'warn' ? 'caution' : st.level === 'ok' ? 'ok' : 'sub' })
   K.kv(table, '로더', (ctx.loader && ctx.loader.version) || '–', { note: ctx.usedFallback ? '받아 둔 버전으로 실행 중' : null })
   K.kv(table, '오늘 호출 수', env.usage())
-  table.reload()
 }
 
 async function load (env, table, state) {
@@ -414,10 +460,64 @@ async function load (env, table, state) {
   render(env, table, state)
 }
 
+/** 카드 화면(HTML)에서 쓰는 동작들 */
+function homeActions (env) {
+  const kakaoOf = state => {
+    const ends = F.endsFor(env.settings(), state.dir)
+    return kakaoRouteURL(ends.from, ends.to) || (state.result && state.result.landingURL)
+  }
+  return {
+    async load (state) {
+      const s = env.settings()
+      if (!s.places.home || !s.places.work || !Sec.has('kakao')) {
+        return { ok: false, error: !Sec.has('kakao') ? '카카오 키를 먼저 넣어 주세요 (오른쪽 위 설정)' : '집·회사 위치를 먼저 지정해 주세요 (오른쪽 위 설정)', list: [] }
+      }
+      return F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all' })
+    },
+    weather: () => env.weather ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })) : Promise.resolve({ ok: false, error: '날씨 없음' }),
+    choice: (state, i) => state.result && state.result.list[i] ? choiceMenu(env, state, state.result.list[i]) : false,
+    bus: (state, i) => busLegMenu(env, state, i),
+    pickAll: state => pickFromAll(env, state),
+    async unpin (dir) {
+      const pinned = env.settings().routes[dir]
+      if (!pinned) { await K.notice('내 경로가 없어요', '위 경로 카드를 누르거나 "전체 경로에서 고르기"로 지정하세요.'); return false }
+      if (!await K.confirm('내 경로 해제', pinned.summary, '해제', true)) return false
+      const n = env.settings(); n.routes[dir] = null; env.saveSettings(n)
+      return true
+    },
+    async kakao (state) {
+      const u = kakaoOf(state)
+      if (u) Safari.open(u)
+      else await K.notice('집·회사 위치를 먼저 지정해 주세요')
+    },
+    notify: dir => env.sendNow(dir),
+    // 설정(목록 방식)을 위에 띄우고, 닫으면 바뀐 게 있는지 돌려준다
+    async settings (dir) {
+      const before = JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+      const table = new UITable()
+      table.showSeparators = true
+      const state = { mode: 'settings', dir, result: null, last: null }
+      render(env, table, state)
+      await table.present(false)
+      return before !== JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+    }
+  }
+}
+
 async function runApp (env, dir, section) {
+  dir = dir || R.dirOf(Date.now())
+  // 카드 화면 (WebView). 없거나 실패하면 목록 화면으로
+  if (env.settings().appView !== 'list' && typeof WebView !== 'undefined') {
+    try {
+      await require('./home').runHome(env, homeActions(env), dir, section)
+      return
+    } catch (e) {
+      console.error('카드 화면 실패, 목록 화면으로: ' + Sec.safeMessage(e))
+    }
+  }
   const table = new UITable()
   table.showSeparators = true
-  const state = { section: section === 'weather' ? 'weather' : 'route', dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
+  const state = { section: section === 'weather' ? 'weather' : 'route', dir, result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
   render(env, table, state)
   const shown = table.present(false)
   const wx = env.weather

@@ -53,7 +53,7 @@ function apiResponse (url) {
   return null
 }
 
-function makeEnv ({ family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+function makeEnv ({ web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
   const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
@@ -129,7 +129,20 @@ function makeEnv ({ family, oldScriptable, mode, inApp, libDir, shortcutParamete
     writeString: (p, s) => fs.writeFileSync(p, s),
     remove: p => fs.rmSync(p, { force: true })
   }
+  // 카드 화면(WebView) 흉내: web 에 준 동작을 차례로 "누르고", 다 누르면 화면을 닫는다
+  class WebView {
+    constructor () { this.pages = []; out.web = this }
+    async loadHTML (h) { this.pages.push(h) }
+    present () { return new Promise(resolve => { this.close = resolve }) }
+    async evaluateJavaScript (js, cb) {
+      this.waitJs = js
+      if (web.length) return web.shift()
+      this.close()
+      return new Promise(() => {})
+    }
+  }
   const sandbox = {
+    ...(web ? { WebView } : {}),
     console,
     setTimeout,
     clearTimeout,
@@ -478,7 +491,7 @@ test('앱: 버스 구간에서 탈 버스를 여러 개 고른다 (정류장의 
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))
   assert.deepEqual(saved.routes.toWork.legs[0].names, ['5530', '9000'])
   assert.match(saved.routes.toWork.summary, /^5530·9000 → 2호선$/)
-  assert.match(tableText(e.out.table), /버스 · 앞정류장\n먼저 오는 차로 계산 · 누르면 버스 고르기\n5530 · 9000/)
+  assert.match(tableText(e.out.table), /버스 · 앞정류장\n먼저 오는 차로 계산 · 누르면 메뉴\n5530 · 9000/)
 })
 
 test('앱: 위젯 날씨 카드로 열면(section=weather) 날씨가 맨 위', async () => {
@@ -490,4 +503,50 @@ test('앱: 위젯 날씨 카드로 열면(section=weather) 날씨가 맨 위', a
   await d.run()
   assert.deepEqual(d.out.table.rows.filter(r => r.isHeader).map(r => r.cells[0].title).slice(0, 2), ['경로', '날씨'])
   assert.match(tableText(d.out.table), /경로 카드를 누르면\n[^\n]+\nMy Daily 경로 화면/)
+})
+
+test('위젯: 묶은 정류장(번호가 나뉜 곳)도 같이 조회해 먼저 오는 차로', async () => {
+  const legs = [{ ...MINE.legs[0], extraStops: [{ provider: 'seoul', id: '22003', name: '앞정류장', no: '22003' }] }, MINE.legs[1]]
+  const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: { ...MINE, legs } } }) })
+  await e.run()
+  const uids = e.out.requests.filter(r => r.url.includes('getStationByUid')).map(r => /arsId=(\d+)/.exec(r.url)[1]).sort()
+  assert.deepEqual(uids, ['22001', '22003'])
+  assert.match(widgetText(e.out.widget), /5530 앞정류장 \d\d:\d\d 실시간/)
+})
+
+test('앱 카드 화면(HTML): 경로 카드·날씨 카드, 방향 바꾸기, 설정', async () => {
+  const dir = withSettings({ places: PLACES, routes: { toWork: MINE } })
+  const e = makeEnv({ web: ['dir:toHome', 'settings'], mode: 'app', libDir: dir, query: { dir: 'toWork' } })
+  await e.run()
+  const pages = e.out.web.pages
+  const first = pages.find(h => h.includes('class="pill mine"'))
+  assert.ok(first, '내 경로 카드')
+  assert.match(first, /class="seg"><b data-a="dir:toWork" class="on">출근/)
+  assert.match(first, /data-a="choice:0"/)
+  assert.match(first, /class="badge" style="background:#[0-9A-F]{6};color:#[0-9A-F]{6}">5530</i)
+  assert.match(first, /실시간<\/span>/)
+  assert.match(first, /class="temp">2°/)
+  assert.ok(first.indexOf('data-a="choice:0"') < first.indexOf('id="weather"'), '경로가 날씨보다 위')
+  assert.match(e.out.web.waitJs, /completion\(/)
+  // 퇴근으로 바꾸면 퇴근 경로를 다시 조회
+  const last = pages[pages.length - 1]
+  assert.match(last, /data-a="dir:toHome" class="on">퇴근/)
+  assert.match(last, /회사 → 집/)
+  // 설정을 누르면 목록 방식 설정이 뜬다 (경로 구획 없이)
+  const t = tableText(e.out.table)
+  assert.match(t, /^설정$/m)
+  assert.match(t, /앱을 열면\n[^\n]*\n카드 화면/)
+  assert.doesNotMatch(t, /새로 조회/)
+  noKeys(pages.join(''))
+})
+
+test('앱 카드 화면: 위젯 날씨 카드로 열면 날씨가 먼저, 목록 화면 설정이면 목록', async () => {
+  const e = makeEnv({ web: [], mode: 'app', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }), query: { dir: 'toWork', section: 'weather' } })
+  await e.run()
+  const h = e.out.web.pages[e.out.web.pages.length - 1]
+  assert.ok(h.indexOf('id="weather"') < h.indexOf('data-a="choice:0"'))
+  const l = makeEnv({ web: [], mode: 'app', libDir: withSettings({ places: PLACES, routes: { toWork: MINE }, appView: 'list' }), query: { dir: 'toWork' } })
+  await l.run()
+  assert.equal(l.out.web, undefined)
+  assert.match(tableText(l.out.table), /앱을 열면\n[^\n]*\n목록 화면/)
 })
