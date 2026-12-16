@@ -246,11 +246,39 @@ test('버스 여러 개: 버스마다 소요시간이 다르면 먼저 "도착�
   assert.deepEqual(R.busRideSecs(routes, '가', '나'), { 200: 300, 100: 1200, 300: 1200 })
 })
 
-test('위젯 갱신 간격: 출퇴근 시간대만 10분, 그 밖 60분, 심야 120분', () => {
-  const at = hhmm => msAtSeoul('2026-12-16', Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3)))
-  assert.equal(R.widgetRefreshMinutes(at('07:00'), false), 10)
-  assert.equal(R.widgetRefreshMinutes(at('18:00'), false), 10)
-  assert.equal(R.widgetRefreshMinutes(at('12:00'), false), 60)
-  assert.equal(R.widgetRefreshMinutes(at('07:00'), true), 60)
-  assert.equal(R.widgetRefreshMinutes(at('02:00'), false), 120)
+test('지금 위치에서: 내 경로의 남은 구간과 같은 경로만 고른다', () => {
+  const leg = (type, stops, names, sec = 600) => ({ type, sec, stops, vehicles: names.map(name => ({ name })) })
+  const pinned = { legs: [
+    { type: 'BUS', from: '앞정류장', to: '환승역', names: ['100', '200'], stop: { provider: 'seoul', id: '22001', name: '앞정류장', no: '22001' } },
+    { type: 'SUBWAY', from: '환승역', to: '도착역', names: ['2호선'] },
+    { type: 'BUS', from: '도착역', to: '집앞', names: ['300'] }
+  ], summary: '100 → 2호선 → 300' }
+  const r = (legs, totalSec) => ({ legs, totalSec, steps: legs })
+  // 지하철을 타고 가는 중: 같은 호선 다음 역에서 타는 것으로 나옴 → 2·3번째 구간과 같음
+  const riding = r([leg('SUBWAY', ['중간역', '도착역'], ['2호선']), leg('BUS', ['도착역', '집앞'], ['300'])], 1500)
+  // 다른 노선을 끼운 경로 / 마지막 버스가 다른 경로 → 내 경로 아님
+  const other = r([leg('BUS', ['길가', '도착역'], ['999']), leg('BUS', ['도착역', '집앞'], ['300'])], 900)
+  const wrongLast = r([leg('SUBWAY', ['중간역', '도착역'], ['2호선']), leg('BUS', ['도착역', '다른곳'], ['300'])], 800)
+  const m = R.matchFromHere([other, wrongLast, riding], pinned)
+  assert.equal(m.route, riding)
+  assert.equal(m.skipped, 1)
+  // 첫 구간은 탄 곳이 달라 저장된 정류장 대신 이름으로, 고른 노선은 그대로
+  assert.equal(m.pinned.legs[0].from, '중간역')
+  assert.equal(m.pinned.legs[0].stop, undefined)
+  assert.equal(m.pinned.legs[1].names[0], '300')
+  // 처음부터(집에서) 나온 같은 경로 → 저장된 정류장 그대로
+  const full = r([leg('BUS', ['앞정류장', '환승역'], ['200']), leg('SUBWAY', ['환승역', '도착역'], ['2호선']), leg('BUS', ['도착역', '집앞'], ['300'])], 3000)
+  const m2 = R.matchFromHere([full], pinned)
+  assert.equal(m2.skipped, 0)
+  assert.equal(m2.pinned.legs[0].stop.id, '22001')
+  // 같은 노선의 다른 정류장에서 타도 인정, 다른 노선이면 아님
+  assert.ok(R.matchFromHere([r([leg('BUS', ['옆정류장', '집앞'], ['300'])], 600)], pinned))
+  assert.equal(R.matchFromHere([r([leg('BUS', ['옆정류장', '집앞'], ['400'])], 600)], pinned), null)
+  assert.equal(R.matchFromHere([riding], null), null)
+  // choices: 찾은 경로를 내 경로로
+  const c = R.choices([other, riding], m.pinned, riding)
+  assert.equal(c.list[0].route, riding)
+  assert.deepEqual(c.list[0].labels, ['내 경로'])
+  assert.equal(R.headLabel('toHome', true), '퇴근 중 · 지금 위치에서')
+  assert.equal(R.headLabel('toWork', false), '출근 · 내 경로')
 })

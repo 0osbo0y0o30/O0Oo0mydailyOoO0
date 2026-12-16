@@ -8,7 +8,8 @@ const R = require('../route')
 const W = require('../weather')
 const { kakaoRouteURL } = require('../placeLink')
 const { updateStatusText } = require('../status')
-const { formatTime } = require('../time')
+const { formatTime, seoulDateKey } = require('../time')
+const D = require('../workday')
 
 const DOCS = 'https://github.com/0osbo0y0o30/O0Oo0mydailyOoO0/blob/main/docs/'
 const PLACE_LABEL = { home: '집', work: '회사' }
@@ -414,6 +415,19 @@ function renderSettings (env, table, state, s, run) {
   }
 
   K.space(table)
+  K.header(table, '근무', '출퇴근 시간대·반차·야근 계산 기준')
+  K.kv(table, '오늘 근무', state.today ? state.today.label : '확인 중', {
+    note: (state.today ? state.today.detail + ' · ' : '') + '야근·반차·재택·휴가는 누르면 바꾸기',
+    onSelect: run(async () => { if (await dayMenu(env)) state.today = await homeActions(env).today() })
+  })
+  K.kv(table, '근무시간', `${s.work.start}–${s.work.end}`, { note: '출근 시간대: 시작 2시간 전~시작 · 퇴근: 끝~2시간 뒤', onSelect: run(async () => { if (await workMenu(env, 'hours')) state.today = await homeActions(env).today() }) })
+  K.kv(table, '점심시간', `${s.work.lunchStart}–${s.work.lunchEnd}`, { note: '반차 계산에 써요', onSelect: run(async () => { if (await workMenu(env, 'lunch')) state.today = await homeActions(env).today() }) })
+  K.kv(table, '이동 중엔 지금 위치에서', s.liveRoute ? '켜짐' : '꺼짐', {
+    note: '출퇴근 시간대에 집·회사 밖이면 내 경로의 남은 구간으로 계산 · 위치는 저장 안 함',
+    onSelect: run(async () => { const n = env.settings(); n.liveRoute = !n.liveRoute; env.saveSettings(n) })
+  })
+
+  K.space(table)
   K.header(table, 'API 키')
   for (const n of KEY_ORDER) {
     const has = Sec.has(n)
@@ -470,11 +484,81 @@ async function load (env, table, state) {
   state.loading = true
   render(env, table, state)
   try {
-    state.result = await F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all' })
+    const sit = env.situation ? await env.situation(state.dir).catch(() => null) : null
+    state.result = await F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all', origin: sit ? sit.origin : null })
   } finally {
     state.loading = false
   }
   render(env, table, state)
+}
+
+/**
+ * 오늘 근무 상태 고르기 (야근·반차·재택·출장·휴일 근무 / 연차·휴가 기간).
+ * 하루짜리 상태는 날짜와 함께 저장되어 다음 날 자동으로 '자동'이 된다. 위치는 저장하지 않는다.
+ * @returns {Promise<boolean>} 바뀌었는지
+ */
+async function dayMenu (env) {
+  const ui = U(env)
+  const today = seoulDateKey(new Date())
+  const day = D.cleanDay(env.store.loadDay(), today)
+  const w = env.settings().work
+  const m = D.workMinutes(w)
+  const opts = [
+    '자동 (평소대로)',
+    '야근 (퇴근 시각 입력)',
+    `오전 반차 (${w.lunchEnd} 출근)`,
+    `오후 반차 (${w.lunchStart} 퇴근)`,
+    '재택 (출퇴근 알림 끔)',
+    '출장 (출퇴근 알림 끔)',
+    '휴일 근무 (쉬는 날에도 출퇴근)',
+    day.leave ? `연차·휴가 기간 지우기 (${day.leave.from} ~ ${day.leave.to})` : '연차·휴가 기간 정하기'
+  ]
+  const now = D.STATUS[day.status] + (day.status === 'overtime' && day.endAt != null ? ' ' + D.hhmm(day.endAt) : '')
+  const i = await ui.choose('오늘 근무', opts, `지금: ${now}\n하루짜리 상태는 내일 자동으로 돌아가요`)
+  if (i < 0) return false
+  if (i === 7) {
+    if (day.leave) {
+      if (!await ui.confirm('휴가 기간 지우기', `${day.leave.from} ~ ${day.leave.to}`, '지우기', true)) return false
+      env.store.saveDay({ ...day, leave: null })
+      return true
+    }
+    const from = D.parseDateInput(await ui.ask('휴가 첫날', '예: 12-24 (연도 없으면 올해)', today.slice(5)), today)
+    if (!from) { await ui.notice('날짜를 12-24 처럼 넣어 주세요'); return false }
+    const to = D.parseDateInput(await ui.ask('휴가 마지막 날', '하루면 첫날과 같게', from.slice(5)), from)
+    if (!to || to < from) { await ui.notice('마지막 날은 첫날과 같거나 뒤여야 해요'); return false }
+    env.store.saveDay({ ...day, leave: { from, to } })
+    return true
+  }
+  const status = D.STATUS_ORDER[i]
+  let endAt = null
+  if (status === 'overtime') {
+    const t = await ui.ask('야근 퇴근 시각', `예: 21:00 (업무 시작 ${w.start} 뒤)`, D.hhmm(Math.min(m.end + 180, 1440)))
+    if (t == null) return false
+    endAt = require('../time').parseHHMM(t)
+    if (endAt == null || endAt <= m.start) { await ui.notice('시각을 21:00 처럼 넣어 주세요'); return false }
+    if (endAt >= 1440) endAt = 1439
+  }
+  env.store.saveDay({ ...day, date: today, status, endAt })
+  return true
+}
+
+/** 근무시간·점심시간 바꾸기 ('hours' | 'lunch') */
+async function workMenu (env, which) {
+  const ui = U(env)
+  const s = env.settings()
+  const w = s.work
+  const lunch = which === 'lunch'
+  const cur = lunch ? `${w.lunchStart}-${w.lunchEnd}` : `${w.start}-${w.end}`
+  const t = await ui.ask(lunch ? '점심시간' : '근무시간', lunch ? '반차 계산에 써요 (오전 반차 = 점심 끝에 출근)' : '출근 시간대 = 시작 2시간 전~시작\n퇴근 시간대 = 끝~2시간 뒤', cur, '09:00-18:00')
+  if (t == null) return false
+  const r = D.parseRange(t)
+  if (!r) { await ui.notice('09:00-18:00 처럼 넣어 주세요'); return false }
+  const next = lunch ? { ...w, lunchStart: D.hhmm(r[0]), lunchEnd: D.hhmm(r[1]) } : { ...w, start: D.hhmm(r[0]), end: D.hhmm(r[1]) }
+  const cleaned = D.cleanWork(next)
+  if (JSON.stringify(cleaned) !== JSON.stringify(next)) { await ui.notice('점심시간은 근무시간 안에 있어야 해요'); return false }
+  s.work = cleaned
+  env.saveSettings(s)
+  return true
 }
 
 /** 카드 화면(HTML)에서 쓰는 동작들 */
@@ -489,8 +573,18 @@ function homeActions (env) {
       if (!s.places.home || !s.places.work || !Sec.has('kakao')) {
         return { ok: false, error: !Sec.has('kakao') ? '카카오 키를 먼저 넣어 주세요 (오른쪽 위 설정)' : '집·회사 위치를 먼저 지정해 주세요 (오른쪽 위 설정)', list: [] }
       }
-      return F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all' })
+      // 출퇴근 시간대에 이동 중이면 지금 위치에서 (위치는 이번 실행에서만, 1분 동안 다시 씀)
+      const sit = env.situation ? await env.situation(state.dir).catch(() => null) : null
+      return F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all', origin: sit ? sit.origin : null })
     },
+    // 오늘 근무 상태 한 줄 { label, detail }
+    async today () {
+      const sit = env.situation ? await env.situation(null, false).catch(() => null) : null
+      if (!sit) return null
+      return { label: sit.plan.label || '평소 근무', detail: D.windowText(sit.plan) }
+    },
+    day: () => dayMenu(env),
+    work: which => workMenu(env, which),
     weather: () => env.weather ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })) : Promise.resolve({ ok: false, error: '날씨 없음' }),
     choice: (state, i) => state.result && state.result.list[i] ? choiceMenu(env, state, state.result.list[i]) : false,
     bus: (state, i) => busLegMenu(env, state, i),
@@ -519,6 +613,8 @@ function homeActions (env) {
         skipHolidays: s.skipHolidays,
         widgetTap: s.widgetTap,
         appView: s.appView,
+        work: s.work,
+        liveRoute: s.liveRoute,
         version: (ctx.code && ctx.code.version) || '–',
         update: st,
         loader: (ctx.loader && ctx.loader.version) || '–',
@@ -529,7 +625,7 @@ function homeActions (env) {
     // 경로 조회에 영향을 주는 설정이 바뀌었는지 보려고 (집·회사·내 경로·키)
     routeKey () {
       const s = env.settings()
-      return JSON.stringify([s.places, s.routes]) + KEY_ORDER.map(n => Sec.has(n)).join()
+      return JSON.stringify([s.places, s.routes, s.liveRoute]) + KEY_ORDER.map(n => Sec.has(n)).join()
     },
     place: which => editPlace(env, which),
     key: name => keyMenu(env, name),
@@ -538,6 +634,7 @@ function homeActions (env) {
       if (what === 'skip') n.skipHolidays = !n.skipHolidays
       if (what === 'tap') n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'
       if (what === 'view') n.appView = n.appView === 'list' ? 'html' : 'list'
+      if (what === 'live') n.liveRoute = !n.liveRoute
       env.saveSettings(n)
     },
     docs: () => Safari.open(DOCS + 'setup-03-shortcuts.md'),
@@ -549,6 +646,8 @@ function homeActions (env) {
 }
 
 async function runApp (env, dir, section) {
+  // 방향: 단축어·알림·위젯에서 정해 왔으면 그대로, 아니면 근무 상태·위치로
+  if (!dir && env.situation) dir = await env.situation(null).then(x => x.dir, () => null)
   dir = dir || R.dirOf(Date.now())
   // 카드 화면 (WebView). 없거나 실패하면 목록 화면으로
   if (env.settings().appView !== 'list' && typeof WebView !== 'undefined') {
@@ -567,6 +666,7 @@ async function runApp (env, dir, section) {
   const wx = env.weather
     ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })).then(w => { state.weather = w; state.weatherLoading = false; render(env, table, state) })
     : null
+  homeActions(env).today().then(t => { state.today = t; render(env, table, state) }, () => null)
   await load(env, table, state)
   await wx
   await shown

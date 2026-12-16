@@ -85,6 +85,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system
 .sheet .op.red{color:var(--danger);font-weight:600}
 .sheet .op.cx{background:transparent;color:var(--accent);font-weight:600}
 .sheet input{width:100%;font-size:17px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.today{display:flex;align-items:center;gap:8px;padding:10px 14px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin:-4px 0 14px}
+.today b{font-weight:600}
+.today svg{color:var(--sub)}
+.today[data-a]:active{opacity:.55}
 .foot{font-size:12px;color:var(--sub);text-align:center;margin-top:16px;line-height:1.6}
 `
 
@@ -193,6 +197,12 @@ function settingsBody (info) {
   return [
     `<div class="top"><span class="ib" data-a="back" aria-label="뒤로">${ICON.back}</span><div class="sp" style="font-size:20px;font-weight:700">설정</div></div>`,
     card('장소', [row('set:home', '집', info.places.home || '미지정', info.places.home ? '' : 'danger'), row('set:work', '회사', info.places.work || '미지정', info.places.work ? '' : 'danger')], '좌표는 이 아이폰에만'),
+    info.work ? card('근무', [
+      row('day', '오늘 근무', info.today ? info.today.label : '평소 근무', '', '야근·반차·재택·출장·휴가'),
+      row('work:hours', '근무시간', `${info.work.start}–${info.work.end}`, '', '출근 시간대 = 시작 2시간 전~시작 · 퇴근 = 끝~2시간 뒤'),
+      row('work:lunch', '점심시간', `${info.work.lunchStart}–${info.work.lunchEnd}`, '', '반차 계산에 써요'),
+      row('tog:live', '이동 중엔 지금 위치에서', info.liveRoute ? '켜짐' : '꺼짐', '', '출퇴근 시간대에 집·회사 밖이면 · 위치는 저장 안 함')
+    ], '출퇴근 시간대 기준') : '',
     card('API 키', info.keys.map(k => row('key:' + k.name, k.label, k.has ? '저장됨' : '없음', k.has ? 'ok' : 'danger', k.use)), '값은 보여 주지 않아요'),
     card('알림', [row('tog:skip', '주말·공휴일엔 알림 안 보냄', info.skipHolidays ? '켜짐' : '꺼짐', '', '자동 실행일 때만'), row('docs', '출퇴근 시간 자동 알림 만들기', '안내', '', '단축어 설정 문서')]),
     card('위젯', [row('tog:tap', '경로 카드를 누르면', info.widgetTap === 'kakao' ? '카카오맵 경로' : '앱 경로 화면', '', '날씨 카드는 항상 My Daily 날씨')]),
@@ -214,11 +224,16 @@ function homeBody (state, settings, nowMs) {
   const parts = []
   parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
 <span class="ib" data-a="refresh" aria-label="새로고침">${ICON.refresh}</span><span class="ib" data-a="settings" aria-label="설정">${ICON.gear}</span></div>`)
+  // 오늘 근무 상태 (누르면 야근·반차 등 고르기)
+  if (state.today) parts.push(`<div class="today" data-a="day"><div class="sp"><span class="tiny">오늘 근무</span> <b>${esc(state.today.label)}</b><div class="tiny">${esc(state.today.detail)}</div></div>${ICON.chevron}</div>`)
   const routes = []
-  routes.push(`<div class="h" style="margin:2px 4px 8px">${state.dir === 'toWork' ? '집 → 회사' : '회사 → 집'}<small>${res && res.fetchedAt && !state.loading ? hm(res.fetchedAt) + ' 조회' : ''}</small></div>`)
+  const fromHere = res && res.fromHere && !state.loading
+  const ends = state.dir === 'toWork' ? (fromHere ? '지금 위치 → 회사' : '집 → 회사') : (fromHere ? '지금 위치 → 집' : '회사 → 집')
+  routes.push(`<div class="h" style="margin:2px 4px 8px">${ends}<small>${res && res.fetchedAt && !state.loading ? hm(res.fetchedAt) + ' 조회' : ''}</small></div>`)
   if (state.loading) routes.push('<div class="msg sub">경로 조회 중…</div>')
   else if (res && !res.ok) routes.push(`<div class="msg danger">경로 조회 불가 (${esc(res.error)})</div>`)
   else if (res) {
+    if (res.hereNote) routes.push(`<div class="msg caution">${esc(res.hereNote)}</div>`)
     if (res.mineMissing) routes.push('<div class="msg caution">이번 조회에서 내 경로를 못 찾았어요 (카카오 경로 목록에 없음)</div>')
     res.list.forEach((ch, i) => routes.push(routeCard(ch, i, res.fetchedAt || nowMs)))
   }
@@ -305,6 +320,8 @@ async function runHome (env, act, dir, section) {
   }
 
   async function homeLoop () {
+    const today = () => (act.today ? act.today() : Promise.resolve(null)).then(t => { state.today = t }, () => null)
+    const td = today()
     const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String((e && e.message) || e) } })
     // 경로 조회는 방향별로 이번 실행 동안만 기억 (90초 안에 방향을 다시 바꾸면 다시 부르지 않음). 저장은 안 함
     const memo = {}
@@ -319,9 +336,10 @@ async function runHome (env, act, dir, section) {
     const reloadAll = async () => { for (const k of Object.keys(memo)) delete memo[k]; await loadRoute() }
     await loadRoute()
     await wx
+    await td
     for (;;) {
       if (closed) break
-      if (state.view === 'settings') state.info = act.settingsInfo()
+      if (state.view === 'settings') state.info = { ...act.settingsInfo(), today: state.today }
       await draw()
       const a = await waitTap()
       if (a === 'close' || closed) break
@@ -330,7 +348,10 @@ async function runHome (env, act, dir, section) {
         state.view = 'home'
         // 집·회사·키·내 경로가 바뀌었을 때만 다시 조회
         if (act.routeKey() !== state.keyBefore) await reloadAll()
-      } else if (name === 'set') await act.place(arg)
+      } else if (name === 'day') {
+        // 근무 상태가 바뀌면 시간대·지금 위치 계산이 달라지므로 다시 조회 (설정 화면에서는 돌아갈 때)
+        if (await act.day()) { await today(); if (state.view === 'settings') state.keyBefore = null; else await reloadAll() }
+      } else if (name === 'work') { if (await act.work(arg)) { await today(); state.keyBefore = null } } else if (name === 'set') await act.place(arg)
       else if (name === 'key') await act.key(arg)
       else if (name === 'tog') act.toggle(arg)
       else if (name === 'docs') act.docs()

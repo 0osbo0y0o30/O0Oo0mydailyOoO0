@@ -67,10 +67,44 @@ function findPinned (routes, pinned) {
 }
 
 /**
+ * 지금 위치에서 받은 경로 중 "내 경로의 남은 구간"과 같은 것.
+ * 경로의 탑승 구간들이 내 경로 뒤쪽 구간들과 차례로 같아야 한다(종류·하차 정류장·역, 둘째 구간부터는 탑승 정류장도).
+ * 첫 구간은 타는 곳이 달라도 노선이 같으면 인정 (예: 같은 버스의 다른 정류장, 같은 호선의 다음 역).
+ * 다른 노선을 끼워 넣은 경로는 내 경로가 아니므로 고르지 않는다. 같은 것이 여럿이면 빨리 도착하는 것.
+ * @returns {{ route, pinned, skipped:number }|null} pinned: 남은 구간만의 내 경로(실시간 조회용), skipped: 이미 지난 구간 수
+ */
+function matchFromHere (routes, pinned) {
+  if (!pinned || !pinned.legs || !pinned.legs.length) return null
+  const n = pinned.legs.length
+  const hits = []
+  for (const r of routes || []) {
+    const k = r.legs.length
+    if (!k || k > n) continue
+    const off = n - k
+    const ok = r.legs.every((l, j) => {
+      const p = pinned.legs[off + j]
+      if (l.type !== p.type || !sameName(l.stops[l.stops.length - 1], p.to)) return false
+      if (sameName(l.stops[0], p.from)) return true
+      return j === 0 && namesOverlap(l.vehicles.map(v => v.name), p.names.length ? p.names : [])
+    })
+    if (ok) hits.push({ r, off })
+  }
+  if (!hits.length) return null
+  hits.sort((a, b) => a.r.totalSec - b.r.totalSec)
+  const { r, off } = hits[0]
+  const legs = pinned.legs.slice(off).map((p, j) => {
+    // 첫 구간을 다른 곳에서 타면 저장된 정류장 번호는 쓰지 않는다(이름으로 다시 찾음). 고른 버스는 그대로
+    if (j === 0 && !sameName(r.legs[0].stops[0], p.from)) return { type: p.type, from: r.legs[0].stops[0], to: p.to, names: p.names }
+    return p
+  })
+  return { route: r, pinned: { legs, summary: pinned.summary }, skipped: off }
+}
+
+/**
  * 보여 줄 경로들. 같은 경로면 이름을 합친다("추천 · 최단").
  * @returns {{ list:[{key, labels, route}], mineMissing:boolean }}
  */
-function choices (routes, pinned) {
+function choices (routes, pinned, found) {
   const list = []
   const add = (key, label, r) => {
     if (!r) return
@@ -78,7 +112,7 @@ function choices (routes, pinned) {
     if (ex) ex.labels.push(label)
     else list.push({ key, labels: [label], route: r })
   }
-  const mine = findPinned(routes, pinned)
+  const mine = found !== undefined ? found : findPinned(routes, pinned)
   add('mine', '내 경로', mine)
   add('recommended', '추천', (routes || [])[0])
   add('fastest', '최단', [...(routes || [])].sort((a, b) => a.totalSec - b.totalSec)[0])
@@ -332,20 +366,13 @@ function kindLabel (l) {
   return l.kind === 'realtime' ? (l.last ? '막차' : '실시간') : '추정'
 }
 
-function dirOf (nowMs) {
-  return T.seoulMinutesOfDay(new Date(nowMs)) < 14 * 60 ? 'toWork' : 'toHome'
+/** 경로 카드 머리글: "퇴근 · 내 경로" / 지금 위치에서면 "퇴근 중 · 지금 위치에서" */
+function headLabel (dir, fromHere) {
+  return fromHere ? `${DIR_LABEL[dir]} 중 · 지금 위치에서` : `${DIR_LABEL[dir]} · 내 경로`
 }
 
-/**
- * 위젯 다시 그리기 요청 간격(분). 실제 시각은 iOS 가 정한다 — 출퇴근 시간대만 자주, 나머지는 드물게(호출 아끼기).
- * 평일 06:00–09:30, 16:30–20:30 → 10분 / 심야 00–05시 → 120분 / 그 밖·쉬는 날 → 60분
- */
-function widgetRefreshMinutes (nowMs, offDay) {
-  const m = T.seoulMinutesOfDay(new Date(nowMs))
-  if (m < 5 * 60) return 120
-  if (offDay) return 60
-  if ((m >= 6 * 60 && m < 9 * 60 + 30) || (m >= 16 * 60 + 30 && m < 20 * 60 + 30)) return 10
-  return 60
+function dirOf (nowMs) {
+  return T.seoulMinutesOfDay(new Date(nowMs)) < 14 * 60 ? 'toWork' : 'toHome'
 }
 
 /** 단축어 입력 → { force, dir } ('force', '출근', '퇴근', '자동', 'toWork', 'toHome' 등, 섞어도 됨) */
@@ -367,13 +394,14 @@ function parseInput (v) {
  * @param {Array} p.others 나머지 경로(카카오 예상만)
  * @param {boolean} p.mineMissing
  */
-function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }) {
+function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather, hereNote }) {
   const label = DIR_LABEL[dir]
   if (error || !main) {
     const body = '경로 조회 불가' + (error ? ` (${error})` : '') + (weather ? '\n' + weather : '')
     return { title: `${label} 경로 · ${hm(nowMs)}`, body, ok: false }
   }
   const lines = []
+  if (hereNote) lines.push(hereNote)
   if (mineMissing) lines.push('이번 조회에서 내 경로를 못 찾아 추천 경로로 보여 드려요')
   lines.push(headline(main.plan, nowMs))
   if (weather) lines.push(weather)
@@ -383,4 +411,4 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { widgetRefreshMinutes, altText, busRideSecs, legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { matchFromHere, headLabel, altText, busRideSecs, legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }

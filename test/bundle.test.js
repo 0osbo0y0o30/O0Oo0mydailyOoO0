@@ -53,7 +53,7 @@ function apiResponse (url) {
   return null
 }
 
-function makeEnv ({ widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+function makeEnv ({ nowMs, loc, widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
   const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
@@ -144,8 +144,15 @@ function makeEnv ({ widgetAction, web, family, oldScriptable, mode, inApp, libDi
       return new Promise(() => {})
     }
   }
+  // 시각 고정 (nowMs): 이 실행 안의 Date 만 바꾼다
+  const RealDate = Date
+  class FakeDate extends RealDate {
+    constructor (...a) { if (a.length) super(...a); else super(nowMs) }
+    static now () { return nowMs }
+  }
   const sandbox = {
     ...(web ? { WebView } : {}),
+    ...(nowMs ? { Date: FakeDate } : {}),
     console,
     setTimeout,
     clearTimeout,
@@ -167,7 +174,7 @@ function makeEnv ({ widgetAction, web, family, oldScriptable, mode, inApp, libDi
     Location: {
       setAccuracyToHundredMeters () {},
       setAccuracyToBest () {},
-      current: async () => ({ latitude: 37.5, longitude: 127.0 }),
+      current: async () => (loc ? { latitude: loc.lat, longitude: loc.lon, horizontalAccuracy: 65 } : { latitude: 37.5, longitude: 127.0 }),
       reverseGeocode: async () => [{ locality: '어느구', subLocality: '어느동' }]
     },
     config: { runsInWidget: mode === 'widget', runsInApp: mode === 'app' || !!inApp, widgetFamily: mode === 'widget' ? (family || 'large') : null },
@@ -296,11 +303,22 @@ test('버스·지하철 키가 없으면 카카오 소요시간으로 추정이�
   assert.match(body, /버스 5530 · 앞정류장 \d\d:\d\d 추정/)
 })
 
-test('자동 실행: 주말·공휴일이면 보내지 않는다', async () => {
-  const e = makeEnv({ mode: 'shortcut', shortcutParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+test('자동 실행: 주말·공휴일·출퇴근 시간대 밖이면 보내지 않는다', async () => {
+  const at = (day, min) => require('../src/time').msAtSeoul(day, min)
+  const lib = () => withSettings({ places: PLACES, routes: { toWork: MINE, toHome: MINE } })
+  // 토요일 07:30
+  let e = makeEnv({ nowMs: at('2026-12-19', 450), mode: 'shortcut', shortcutParameter: '출근', libDir: lib() })
   await e.run()
-  if (/쉬는 날/.test(e.out.shortcutOutput)) assert.equal(e.out.notifications.length, 0)
-  else assert.equal(e.out.notifications.length, 1)
+  assert.equal(e.out.shortcutOutput, '오늘은 쉬는 날(주말)이라 알림을 보내지 않았어요')
+  assert.equal(e.out.notifications.length, 0)
+  // 평일 21:30 퇴근 (야근용 자동화) → 평소엔 건너뜀
+  e = makeEnv({ nowMs: at('2026-12-16', 1290), mode: 'shortcut', shortcutParameter: '퇴근', libDir: lib() })
+  await e.run()
+  assert.equal(e.out.shortcutOutput, '퇴근 시간대(17:00–21:00) 밖이라 알림을 건너뛰었어요 (근무시간은 앱 설정에서)')
+  // 평일 07:30
+  e = makeEnv({ nowMs: at('2026-12-16', 450), mode: 'shortcut', shortcutParameter: '출근', libDir: lib() })
+  await e.run()
+  assert.equal(e.out.notifications.length, 1)
   // 단축어 실행은 가볍게: 공휴일 조회 없음, 알림창 없음, 요청 시간 제한 짧게
   assert.ok(!e.out.requests.some(r => r.url.includes('B090041')))
   assert.equal(e.out.alerts.length, 0)
@@ -588,4 +606,86 @@ test('위젯: 새로고침 아이콘으로 다시 그리면 아래 줄에 "새�
   await a.run()
   assert.doesNotMatch(widgetText(a.out.widget), /새로 고침함/)
   assert.ok(a.out.widget.refreshAfterDate instanceof Date || a.out.widget.refreshAfterDate)
+})
+
+// ── 근무 상태 · 지금 위치에서 ──
+const { msAtSeoul } = require('../src/time')
+// 수요일(평일). 날씨 예보는 실제 오늘 기준이라 날씨 없는 중간 위젯으로 본다
+const WED = (hhmm) => msAtSeoul('2026-12-16', Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3)))
+function withDay (settings, day) {
+  const dir = withSettings(settings)
+  fs.writeFileSync(path.join(dir, 'day.json'), JSON.stringify(day))
+  return dir
+}
+const HOME_MINE = { ...MINE, legs: MINE.legs.map(l => ({ ...l })) }
+
+test('퇴근 시간대에 이동 중이면 지금 위치에서 내 경로의 남은 구간으로 (위치는 저장 안 함)', async () => {
+  const lib = withSettings({ places: PLACES, routes: { toHome: HOME_MINE } })
+  const e = makeEnv({ nowMs: WED('18:40'), loc: { lat: 37.55123456, lon: 127.0498765 }, mode: 'widget', family: 'medium', libDir: lib })
+  await e.run()
+  const t = widgetText(e.out.widget)
+  assert.match(t, /퇴근 중 · 지금 위치에서/)
+  const k = e.out.requests.filter(r => r.url.includes('publictraffic'))
+  assert.equal(k.length, 1)
+  // 카카오에는 줄인 좌표(소수 넷째 자리)만
+  assert.match(k[0].url, /start_x=127\.0499&start_y=37\.5512/)
+  // 저장된 파일 어디에도 지금 위치가 없다
+  for (const f of fs.readdirSync(lib)) assert.ok(!/37\.551|127\.049/.test(fs.readFileSync(path.join(lib, f), 'utf8')), f)
+})
+
+test('회사 근처면 야근 시간이어도 퇴근 경로(회사 기준), 위젯 아래 줄에 야근 표시', async () => {
+  const lib = withDay({ places: PLACES, routes: { toHome: HOME_MINE } }, { date: '2026-12-16', status: 'overtime', endAt: 21 * 60 })
+  const e = makeEnv({ nowMs: WED('20:50'), loc: { lat: 37.6001, lon: 127.1001 }, mode: 'widget', family: 'medium', libDir: lib })
+  await e.run()
+  const t = widgetText(e.out.widget)
+  assert.match(t, /^퇴근 · 내 경로/m)
+  assert.match(t, /야근 · 21:00 퇴근 · 교통 \d\d:\d\d 조회/)
+  const k = e.out.requests.find(r => r.url.includes('publictraffic'))
+  assert.match(k.url, /start_x=127\.1&start_y=37\.6/)
+})
+
+test('지금 위치에서 내 경로와 같은 경로가 없으면 출발지 기준으로 다시 조회하고 알린다', async () => {
+  const other = { legs: [{ type: 'BUS', from: '없는정류장', to: '없는역', names: ['777'] }], summary: '777' }
+  const e = makeEnv({ nowMs: WED('08:10'), loc: { lat: 37.55, lon: 127.05 }, mode: 'widget', family: 'large', libDir: withSettings({ places: PLACES, routes: { toWork: other } }) })
+  await e.run()
+  const t = widgetText(e.out.widget)
+  assert.match(t, /지금 위치에선 내 경로 없음 · 집 기준/)
+  assert.equal(e.out.requests.filter(r => r.url.includes('publictraffic')).length, 2)
+})
+
+test('단축어: 재택·휴가면 보내지 않고, 오전 반차면 아침 알림만 건너뛴다', async () => {
+  const s = { places: PLACES, routes: { toWork: HOME_MINE } }
+  let e = makeEnv({ nowMs: WED('07:30'), inApp: true, shortcutParameter: '출근', libDir: withDay(s, { date: '2026-12-16', status: 'remote' }) })
+  await e.run()
+  assert.equal(e.out.shortcutOutput, '오늘은 재택이라 알림을 보내지 않았어요')
+  assert.equal(e.out.notifications.length, 0)
+  e = makeEnv({ nowMs: WED('07:30'), inApp: true, shortcutParameter: '출근', libDir: withDay(s, { leave: { from: '2026-12-15', to: '2026-12-18' } }) })
+  await e.run()
+  assert.match(e.out.shortcutOutput, /연차·휴가/)
+  e = makeEnv({ nowMs: WED('07:30'), inApp: true, shortcutParameter: '출근', libDir: withDay(s, { date: '2026-12-16', status: 'halfAm' }) })
+  await e.run()
+  assert.equal(e.out.shortcutOutput, '오늘은 오전 반차 · 13:00 출근이라 이 시간 출근 알림은 건너뛰었어요')
+  // 어제 상태는 오늘 자동으로 풀린다 → 보냄
+  e = makeEnv({ nowMs: WED('07:30'), inApp: true, shortcutParameter: '출근', libDir: withDay(s, { date: '2026-12-15', status: 'remote' }) })
+  await e.run()
+  assert.equal(e.out.notifications.length, 1)
+  // force 면 그대로 보냄
+  e = makeEnv({ nowMs: WED('07:30'), inApp: true, shortcutParameter: '출근 force', libDir: withDay(s, { date: '2026-12-16', status: 'remote' }) })
+  await e.run()
+  assert.equal(e.out.notifications.length, 1)
+})
+
+test('앱 카드 화면: 오늘 근무 줄에서 야근으로 바꾸고, 설정에 근무시간', async () => {
+  const lib = withSettings({ places: PLACES, routes: { toHome: HOME_MINE } })
+  // 오늘 근무 → 야근(1) → 퇴근 시각 입력 → 설정 → 뒤로
+  const e = makeEnv({ nowMs: WED('17:00'), mode: 'app', libDir: lib, web: ['day', 'sheet:1', 'sheetok:21:30', 'settings', 'back'] })
+  await e.run()
+  const pages = e.out.web.pages
+  assert.ok(pages.some(p => /data-a="day"><div class="sp"><span class="tiny">오늘 근무<\/span> <b>평소 근무<\/b>/.test(p)))
+  assert.ok(pages.some(p => p.includes('야근 · 21:30 퇴근') && p.includes('퇴근 21:30–23:30')))
+  const set = pages.find(p => p.includes('근무시간'))
+  assert.match(set, /09:00–18:00/)
+  assert.match(set, /이동 중엔 지금 위치에서/)
+  const day = JSON.parse(fs.readFileSync(path.join(lib, 'day.json'), 'utf8'))
+  assert.deepEqual([day.date, day.status, day.endAt], ['2026-12-16', 'overtime', 21 * 60 + 30])
 })
