@@ -75,13 +75,21 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system
 .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .btn{flex:1;min-width:120px;text-align:center;padding:11px 8px;border-radius:12px;background:var(--chip);font-weight:600;font-size:15px}
 .msg{padding:14px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:12px}
+.dim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:9}
+.sheet{width:100%;max-height:82vh;overflow:auto;background:var(--card);border-radius:20px 20px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom))}
+.sheet .tt{font-weight:700;font-size:17px;text-align:center}
+.sheet .mm{color:var(--sub);font-size:14px;text-align:center;white-space:pre-line;margin:6px 0 12px}
+.sheet .op{padding:14px 12px;border-radius:12px;background:var(--chip);margin-top:8px;font-size:16px;text-align:center}
+.sheet .op.red{color:var(--danger);font-weight:600}
+.sheet .op.cx{background:transparent;color:var(--accent);font-weight:600}
+.sheet input{width:100%;font-size:17px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
 .foot{font-size:12px;color:var(--sub);text-align:center;margin-top:16px;line-height:1.6}
 `
 
 // 남은 시간 표시를 1분마다 갱신 (화면을 다시 그리지 않아도)
 const PAGE_JS = `
 window.__render=function(h,v){document.getElementById('root').innerHTML=h;document.body.setAttribute('data-ver',String(v));window.__q=null;tick()};
-document.addEventListener('click',function(e){var el=e.target.closest('[data-a]');if(!el)return;var a=el.getAttribute('data-a');el.classList.add('busy');if(window.__cb){var cb=window.__cb;window.__cb=null;cb(a)}else if(!window.__q){window.__q=a}});
+document.addEventListener('click',function(e){var el=e.target.closest('[data-a]');if(!el)return;var a=el.getAttribute('data-a');if(a==='noop')return;if(a==='sheetok'){var i=document.getElementById('sheetin');a='sheetok:'+(i?i.value:'')}el.classList.add('busy');if(window.__cb){var cb=window.__cb;window.__cb=null;cb(a)}else if(!window.__q){window.__q=a}});
 function tick(){var n=Date.now();document.querySelectorAll('[data-leave]').forEach(function(el){var m=Math.round((+el.dataset.leave-n)/60000);var b=el.querySelector('b');if(m>=1){b.textContent=m+'분 후';el.classList.toggle('hot',m<5)}else{b.textContent='지금';el.classList.add('hot')}})}
 tick();setInterval(tick,15000);
 `
@@ -160,6 +168,20 @@ function mineCard (settings, dir, state) {
 ${state.last ? `<div class="tiny" style="margin-top:10px;white-space:pre-line">${esc(state.last.title + '\n' + state.last.body)}</div>` : ''}</div>`
 }
 
+/** 화면 안 시트 (iOS 알림창 대신. 웹 화면 위에 다른 화면을 띄우지 않으려고) */
+function sheetHTML (sh) {
+  if (!sh) return ''
+  const head = `<div class="tt">${esc(sh.title)}</div>${sh.message ? `<div class="mm">${esc(sh.message)}</div>` : ''}`
+  let body = ''
+  if (sh.kind === 'ask') {
+    body = `<input id="sheetin" value="${esc(sh.current || '')}" placeholder="${esc(sh.placeholder || '')}" autocomplete="off"><div class="op" data-a="sheetok">${esc(sh.okLabel || '저장')}</div>`
+  } else {
+    body = sh.options.map((o, i) => `<div class="op${sh.destructive && i === 0 ? ' red' : ''}" data-a="sheet:${i}">${esc(o)}</div>`).join('')
+  }
+  const cancel = sh.noCancel ? '' : '<div class="op cx" data-a="sheet:-1">취소</div>'
+  return `<div class="dim" data-a="sheet:-1"><div class="sheet" data-a="noop">${head}${body}${cancel}</div></div>`
+}
+
 /**
  * 홈 화면 본문 (순수 함수) — 처음엔 homeHTML 로 통째로, 그다음부터는 __render 로 본문만 바꾼다
  * @param {object} state { dir, section, result, loading, weather, last }
@@ -184,6 +206,7 @@ function homeBody (state, settings, nowMs) {
   else parts.push(...routes, wx)
   parts.push(mineCard(settings, state.dir, state))
   parts.push('<div class="foot">경로 카드를 누르면 내 경로 지정·카카오맵<br>실시간: 버스·지하철 도착 정보 · 추정: 카카오 소요시간 기준</div>')
+  parts.push(sheetHTML(state.sheet))
   return parts.join('\n')
 }
 
@@ -233,24 +256,55 @@ async function runHome (env, act, dir, section) {
     }
     return 'close'
   }
-  const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String((e && e.message) || e) } })
-  const loadRoute = async () => {
-    state.loading = true
-    await draw()
-    try { state.result = await act.load(state) } finally { state.loading = false }
-  }
-  await loadRoute()
-  await wx
-  for (;;) {
-    if (closed) break
+  // 메뉴·확인창을 화면 안 시트로 (app.js 의 메뉴 함수들이 env.ui 를 쓴다)
+  const sheet = async sh => {
+    state.sheet = sh
     await draw()
     const a = await waitTap()
-    if (a === 'close' || closed) break
-    const [name, arg] = String(a).split(':')
-    if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute() } } else if (name === 'refresh') await loadRoute()
-    else if (name === 'settings') { if (await act.settings(state.dir)) await loadRoute() } else if (name === 'choice') { if (await act.choice(state, Number(arg))) await loadRoute() } else if (name === 'bus') await act.bus(state, Number(arg))
-    else if (name === 'pickAll') { if (await act.pickAll(state)) await loadRoute() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await loadRoute() } else if (name === 'kakao') await act.kakao(state)
-    else if (name === 'notify') state.last = await act.notify(state.dir)
+    state.sheet = null
+    if (a === 'close') { closed = true; return { i: -1 } }
+    await draw()
+    const [k, v] = String(a).split(/:(.*)/s)
+    if (k === 'sheet') return { i: Number(v) }
+    if (k === 'sheetok') return { i: 0, value: v }
+    return { i: -1 }
+  }
+  env.ui = {
+    choose: async (title, options, message) => (await sheet({ title, message, options })).i,
+    confirm: async (title, message, okLabel = '확인', destructive = false) => (await sheet({ title, message, options: [okLabel], destructive })).i === 0,
+    notice: async (title, message) => { await sheet({ title, message, options: ['확인'], noCancel: true }) },
+    ask: async (title, message, current, placeholder) => { const r = await sheet({ kind: 'ask', title, message, current, placeholder }); return r.i === 0 ? r.value : null }
+  }
+  try {
+    return await homeLoop()
+  } finally {
+    delete env.ui
+  }
+
+  async function homeLoop () {
+    const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String((e && e.message) || e) } })
+    const loadRoute = async () => {
+      state.loading = true
+      await draw()
+      try { state.result = await act.load(state) } finally { state.loading = false }
+    }
+    await loadRoute()
+    await wx
+    for (;;) {
+      if (closed) break
+      await draw()
+      const a = await waitTap()
+      if (a === 'close' || closed) break
+      const [name, arg] = String(a).split(':')
+      if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute() } } else if (name === 'refresh') await loadRoute()
+      else if (name === 'settings') {
+        await env.ui.notice('설정 열기', '왼쪽 위 닫기(Close)를 누르면 설정이 열려요.\n설정을 닫으면 이 화면으로 돌아와요.')
+        state.after = 'settings'
+      } else if (name === 'choice') { if (await act.choice(state, Number(arg))) await loadRoute() } else if (name === 'bus') await act.bus(state, Number(arg))
+      else if (name === 'pickAll') { if (await act.pickAll(state)) await loadRoute() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await loadRoute() } else if (name === 'kakao') await act.kakao(state)
+      else if (name === 'notify') state.last = await act.notify(state.dir)
+    }
+    return { after: state.after || null, dir: state.dir }
   }
 }
 
