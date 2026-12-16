@@ -92,4 +92,17 @@ function firstUrl (text) {
   return m ? m[0] : null
 }
 
-module.exports = { parseCoordinates, firstUrl, mercatorToWgs84 }
+/**
+ * 카카오맵 앱 대중교통 길찾기 (공식 URL Scheme, 카카오맵 6.0.0+):
+ * kakaomap://route?sp=위도,경도&ep=위도,경도&by=publictransit
+ * 출처: https://apis.map.kakao.com/ios_v2/docs/getting-started/urlscheme/
+ * 좌표는 기기 안 설정에서만 읽고, 이 주소는 저장하지 않는다.
+ */
+function kakaoRouteURL (from, to) {
+  const ok = p => p && valid(Number(p.lat), Number(p.lon))
+  if (!ok(from) || !ok(to)) return null
+  const c = p => Number(p.lat).toFixed(6) + ',' + Number(p.lon).toFixed(6)
+  return 'kakaomap://route?sp=' + c(from) + '&ep=' + c(to) + '&by=publictransit'
+}
+
+module.exports = { parseCoordinates, firstUrl, mercatorToWgs84, kakaoRouteURL }

@@ -102,10 +102,15 @@ function makeEnv ({ family, oldScriptable, mode, inApp, libDir, shortcutParamete
       addStack () { const st = makeStack(w, add({ vertical: false, children: [] })); w.stacks.push(st); return st },
       addSpacer () {},
       centerAlignContent () {},
+      bottomAlignContent () {},
+      topAlignContent () {},
       layoutVertically () { node.vertical = true },
       layoutHorizontally () { node.vertical = false },
       setPadding () {},
-      ...(oldScriptable ? {} : { addRefreshButton (title) { w.refreshButton = title; add({ t: '[' + title + ']' }) } })
+      ...(oldScriptable ? {} : {
+        addRefreshButton (title) { w.refreshButton = title; add({ t: '[' + title + ']' }) },
+        setAction (title, opts) { w.refreshButton = title; w.action = opts; add({ t: '[아이콘 ' + title + ']' }) }
+      })
     }
   }
   class ListWidget {
@@ -207,8 +212,11 @@ test('위젯: 내 경로 하나만 실시간으로 (출발 시각·구간)', asy
   // 큰 위젯 위쪽 날씨 2줄: 기온·하늘·최고최저 / 어제 비교·우산
   assert.match(t, /^2° 비 · (오늘|내일) 최고 10° 최저 0°$/m)
   assert.match(t, /(어제보다 7°C 추워요|내일 아침은 오늘과 비슷해요) 우산 필요/)
-  assert.match(t, /^출근 · 내 경로 \[새로고침\]$/m) // 새로고침 버튼은 경로 카드 머리 줄
-  assert.match(t, /^교통 \d\d:\d\d · 날씨 \d\d:\d\d 조회$/m)
+  assert.match(t, /^출근 · 내 경로$/m)
+  // 새로고침은 글자 없는 아이콘, 맨 아래 줄 오른쪽
+  assert.match(t, /^교통 \d\d:\d\d · 날씨 \d\d:\d\d 조회 \[아이콘 새로고침\]$/m)
+  assert.ok(e.out.widget.symbols.includes('arrow.clockwise'))
+  assert.equal(e.out.widget.action.id, 'refresh')
   // 카드마다 누르면 가는 곳: 날씨 카드 → 앱 날씨, 경로 카드 → 앱 경로
   const urls = e.out.widget.stacks.map(st => st.url).filter(Boolean)
   assert.deepEqual(urls.map(u => /section=(\w+)/.exec(u)[1]), ['weather', 'route'])
@@ -404,7 +412,7 @@ test('위젯: 새로고침 버튼이 없는 옛 Scriptable 에서도 그려진�
   assert.equal(e.out.widget.refreshButton, undefined)
 })
 
-test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은 비교표까지, 작은 위젯은 날씨 없이 "갱신"', async () => {
+test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은 비교표까지, 작은 위젯은 날씨 없이 아이콘', async () => {
   const set = () => withSettings({ places: PLACES, routes: { toWork: MINE } })
   const L = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: set() })
   await L.run()
@@ -421,16 +429,16 @@ test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은
   assert.match(tt, /^아침 7:30 2° (어제 9° \(-7°\)|오늘 2°)$/m)
   const S = makeEnv({ family: 'small', mode: 'widget', widgetParameter: '출근', libDir: set() })
   await S.run()
-  assert.equal(S.out.widget.refreshButton, '갱신')
+  assert.match(widgetText(S.out.widget), /^\d\d:\d\d 조회 \[아이콘 새로고침\]$/m)
   assert.ok(S.out.requests.every(r => !r.url.includes('open-meteo')))
 })
 
-test('중간 위젯: 경로 카드 하나, 도착·조회 시각은 머리 줄에', async () => {
+test('중간 위젯: 경로 카드 하나, 도착 시각은 머리 줄, 조회 시각·아이콘은 맨 아래', async () => {
   const e = makeEnv({ family: 'medium', mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
   await e.run()
   const t = widgetText(e.out.widget)
-  assert.match(t, /^출근 · 내 경로 +· \d\d:\d\d 도착 · \d\d:\d\d 조회 \[새로고침\]$/m)
-  assert.doesNotMatch(t, /^교통 /m)
+  assert.match(t, /^출근 · 내 경로 +· \d\d:\d\d 도착$/m)
+  assert.match(t, /^교통 \d\d:\d\d 조회 \[아이콘 새로고침\]$/m)
   assert.doesNotMatch(t, /다음 /) // 중간 위젯은 다른 버스 줄 없음
   assert.ok(e.out.requests.every(r => !r.url.includes('open-meteo')))
 })
@@ -439,11 +447,13 @@ test('위젯: 경로 카드를 카카오맵으로 열도록 설정', async () =>
   const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE }, widgetTap: 'kakao' }) })
   await e.run()
   const urls = e.out.widget.stacks.map(st => st.url).filter(Boolean)
-  assert.deepEqual(urls, [urls[0], 'https://map.kakao.com/link/by/traffic/test'])
+  // 카카오맵 앱 길찾기 (공식 URL Scheme, 집·회사 좌표)
+  const KAKAO = 'kakaomap://route?sp=37.500000,127.000000&ep=37.600000,127.100000&by=publictransit'
+  assert.deepEqual(urls, [urls[0], KAKAO])
   assert.match(urls[0], /section=weather/)
   const s = makeEnv({ family: 'small', mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE }, widgetTap: 'kakao' }) })
   await s.run()
-  assert.equal(s.out.widget.url, 'https://map.kakao.com/link/by/traffic/test')
+  assert.equal(s.out.widget.url, KAKAO)
 })
 
 test('버스 여러 개: 먼저 오는 차로 계산하고, 다른 버스의 다음 차도 보여 준다', async () => {

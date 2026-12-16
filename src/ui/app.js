@@ -6,6 +6,7 @@ const Sec = require('../secrets')
 const F = require('../fetch')
 const R = require('../route')
 const W = require('../weather')
+const { kakaoRouteURL } = require('../placeLink')
 const { updateStatusText } = require('../status')
 const { formatTime } = require('../time')
 
@@ -194,11 +195,13 @@ async function choiceMenu (env, state, ch) {
   const isMine = ch.labels.includes('내 경로')
   const opts = []
   if (!isMine) opts.push('이 경로를 내 경로로 지정')
-  if (state.result && state.result.landingURL) opts.push('카카오맵에서 열기')
+  const ends = F.endsFor(env.settings(), state.dir)
+  const kakao = kakaoRouteURL(ends.from, ends.to) || (state.result && state.result.landingURL)
+  if (kakao) opts.push('카카오맵에서 열기')
   if (!opts.length) return false
   const i = await K.choose(ch.labels.join(' · '), opts, routeTitle(ch.route))
   if (i < 0) return false
-  if (opts[i] === '카카오맵에서 열기') { Safari.open(state.result.landingURL); return false }
+  if (opts[i] === '카카오맵에서 열기') { Safari.open(kakao); return false }
   return pin(env, state.dir, ch.route, state.result && state.result.all)
 }
 

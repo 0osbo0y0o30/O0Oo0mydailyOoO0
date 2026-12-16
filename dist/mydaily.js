@@ -1,4 +1,4 @@
-// My Daily 0.6.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.6.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -639,6 +639,7 @@ const K = require('./ui/kit')
 const F = require('./fetch')
 const R = require('./route')
 const W = require('./weather')
+const { kakaoRouteURL } = require('./placeLink')
 const Q = require('./transit/quota')
 const { skipReasonOf } = require('./holidays')
 const { seoulDateKey } = require('./time')
@@ -697,7 +698,10 @@ async function notify (dir, title, body) {
 
 async function widgetView (store, dir, family) {
   const settings = store.loadSettings()
-  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, tap: settings.widgetTap }
+  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, kakaoURL: null, tap: settings.widgetTap }
+  // 카카오맵 앱 길찾기 주소 (공식 URL Scheme). 웹 주소(landingURL)는 위젯에서 열리지 않을 때가 있어 앱 주소를 우선
+  const ends = F.endsFor(settings, dir)
+  v.kakaoURL = kakaoRouteURL(ends.from, ends.to)
   // 날씨는 큰 위젯(세로로 긴 위젯 포함)에만
   const weather = family === 'large' || /^extraLarge/.test(family || '')
     ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)
@@ -905,7 +909,20 @@ function firstUrl (text) {
   return m ? m[0] : null
 }
 
-module.exports = { parseCoordinates, firstUrl, mercatorToWgs84 }
+/**
+ * 카카오맵 앱 대중교통 길찾기 (공식 URL Scheme, 카카오맵 6.0.0+):
+ * kakaomap://route?sp=위도,경도&ep=위도,경도&by=publictransit
+ * 출처: https://apis.map.kakao.com/ios_v2/docs/getting-started/urlscheme/
+ * 좌표는 기기 안 설정에서만 읽고, 이 주소는 저장하지 않는다.
+ */
+function kakaoRouteURL (from, to) {
+  const ok = p => p && valid(Number(p.lat), Number(p.lon))
+  if (!ok(from) || !ok(to)) return null
+  const c = p => Number(p.lat).toFixed(6) + ',' + Number(p.lon).toFixed(6)
+  return 'kakaomap://route?sp=' + c(from) + '&ep=' + c(to) + '&by=publictransit'
+}
+
+module.exports = { parseCoordinates, firstUrl, mercatorToWgs84, kakaoRouteURL }
 
   },
   "route": function (module, exports, require) {
@@ -2067,6 +2084,7 @@ const Sec = require('../secrets')
 const F = require('../fetch')
 const R = require('../route')
 const W = require('../weather')
+const { kakaoRouteURL } = require('../placeLink')
 const { updateStatusText } = require('../status')
 const { formatTime } = require('../time')
 
@@ -2255,11 +2273,13 @@ async function choiceMenu (env, state, ch) {
   const isMine = ch.labels.includes('내 경로')
   const opts = []
   if (!isMine) opts.push('이 경로를 내 경로로 지정')
-  if (state.result && state.result.landingURL) opts.push('카카오맵에서 열기')
+  const ends = F.endsFor(env.settings(), state.dir)
+  const kakao = kakaoRouteURL(ends.from, ends.to) || (state.result && state.result.landingURL)
+  if (kakao) opts.push('카카오맵에서 열기')
   if (!opts.length) return false
   const i = await K.choose(ch.labels.join(' · '), opts, routeTitle(ch.route))
   if (i < 0) return false
-  if (opts[i] === '카카오맵에서 열기') { Safari.open(state.result.landingURL); return false }
+  if (opts[i] === '카카오맵에서 열기') { Safari.open(kakao); return false }
   return pin(env, state.dir, ch.route, state.result && state.result.all)
 }
 
@@ -2499,8 +2519,9 @@ const PALETTE = {
   ok: ['#1E7B34', '#30D158'],
   caution: ['#7A5600', '#FFD60A'],
   danger: ['#C4231A', '#FF6961'],
-  card: ['#F2F2F7', '#2C2C2E'],
-  band: ['#E5E5EA', '#3A3A3C'],
+  // 다크 모드: 기본 줄(검정)과 경로 덩어리·구획 제목 띠가 확실히 다르게. 띠는 보라 기운으로 색 자체를 바꾼다
+  card: ['#F2F2F7', '#26262B'],
+  band: ['#E4E3F7', '#2F2D66'],
   warm: ['#B24A00', '#FF9F0A'],
   cold: ['#0A5BC4', '#64B5FF']
 }
@@ -2648,19 +2669,20 @@ module.exports = { cells, header, kv, line, action, space, confirm, notice, choo
 //   │ = 어제와 비슷해요       우산 필요 │
 //   └──────────────────────────────────┘
 //   ┌ 경로 카드 ───────────────────────┐
-//   │ 출근 · 내 경로        [새로고침]  │
+//   │ 출근 · 내 경로                    │
 //   │ 11:27 출발          출발까지 8:41 │
 //   │ 12:35 도착 · 일부 추정            │
 //   │ [100·200] 정류장      11:27 실시간 │
 //   └──────────────────────────────────┘
-//   교통 11:18 · 날씨 11:07 조회
+//   교통 11:18 · 날씨 11:07 조회          ⟳   (새로고침 아이콘, 오른쪽 아래)
 
 const R = require('../route')
 const W = require('../weather')
 const { formatTime } = require('../time')
 
 const PALETTE = {
-  bg: ['#FFFFFF', '#1C1C1E'],
+  // 다크 모드: 바탕은 더 어둡게, 카드는 더 밝게 + 테두리로 구획이 보이게
+  bg: ['#FFFFFF', '#000000'],
   ink: ['#1C1C1E', '#F2F2F7'],
   sub: ['#6C6C70', '#AEAEB2'],
   accent: ['#4B49C9', '#8E8CFF'],
@@ -2670,7 +2692,8 @@ const PALETTE = {
   warm: ['#B24A00', '#FF9F0A'],
   cold: ['#0A5BC4', '#64B5FF'],
   same: ['#6C6C70', '#AEAEB2'],
-  card: ['#F2F2F7', '#2C2C2E']
+  card: ['#F2F2F7', '#232326'],
+  line: ['#E5E5EA', '#48484A']
 }
 const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
 
@@ -2841,6 +2864,8 @@ function weatherDetail (w, wx, tall) {
 function card (w, url, pad) {
   const outer = w.addStack()
   outer.backgroundColor = color('card')
+  outer.borderColor = color('line')
+  outer.borderWidth = 1
   outer.cornerRadius = 12
   outer.setPadding(pad, pad + 2, pad, pad + 2)
   if (url) outer.url = url
@@ -2850,11 +2875,32 @@ function card (w, url, pad) {
   return inner
 }
 
-/** 새로고침 버튼 (iOS 17·최신 Scriptable). 없으면 false */
-function refreshButton (parent, title) {
+/**
+ * 새로고침 아이콘 (iOS 17·최신 Scriptable). 글자 없이 화살표 아이콘만.
+ * setAction: 스택 내용(아이콘)을 버튼 모양으로 쓰고, 누르면 위젯에서 스크립트를 다시 실행한다.
+ * setAction 이 없는 버전은 글자 버튼(addRefreshButton)으로, 둘 다 없으면 false.
+ */
+function refreshIcon (parent) {
+  const b = parent.addStack()
+  if (typeof b.setAction === 'function') {
+    b.setPadding(3, 6, 0, 0)
+    symbol(b, 'arrow.clockwise', 13, 'sub')
+    b.setAction('새로고침', { id: 'refresh' })
+    return true
+  }
   if (typeof parent.addRefreshButton !== 'function') return false
-  parent.addRefreshButton(title)
+  parent.addRefreshButton('↻')
   return true
+}
+
+/** 맨 아래 줄: 왼쪽 조회 시각, 오른쪽 아래 새로고침 아이콘 */
+function footer (w, label) {
+  const f = w.addStack()
+  f.bottomAlignContent()
+  const t = f.addStack()
+  f.addSpacer()
+  const ok = refreshIcon(f)
+  text(t, label + (ok ? '' : ' · 갱신은 iOS가 정해요'), 10, null, 'sub')
 }
 
 /** 경로 카드 내용. 중간 위젯은 줄 수를 아낀다 */
@@ -2866,23 +2912,21 @@ function routeBody (c, v, family) {
   text(head, `${R.DIR_LABEL[v.dir]} · 내 경로`, 13, 'semibold', 'accent')
   const p = v.mine && v.mine.plan
   if (medium && p) {
-    // 중간 위젯: 도착 시각·조회 시각을 머리 줄에
+    // 중간 위젯: 도착 시각을 머리 줄에
     const est = p.legs.some(l => l.kind !== 'realtime')
-    text(head, ` · ${hm(p.arriveAt)} 도착${est ? ' · 일부 추정' : ''} · ${hm(v.fetchedAt)} 조회`, 11, null, 'sub')
+    text(head, ` · ${hm(p.arriveAt)} 도착${est ? ' · 일부 추정' : ''}`, 11, null, 'sub')
   }
   head.addSpacer()
-  const hasButton = refreshButton(head, '새로고침')
-  c.addSpacer(hasButton ? 2 : 4)
+  c.addSpacer(medium ? 2 : 4)
   if (v.message || !p) {
     text(c, v.message || '앱에서 내 경로를 지정해 주세요', 15, 'semibold', 'ink', 3)
-    return hasButton
+    return
   }
   const line2 = hero(c, v, medium ? 24 : 30)
   if (!medium || !p.firstRealtime) text(c, line2[0], medium ? 12 : 14, 'semibold', line2[1])
   c.addSpacer(medium ? 4 : 8)
   const legs = p.legs.slice(0, tall ? 8 : medium ? 3 : 4)
-  legs.forEach((l, i) => { legRow(c, l, !medium); if (i < legs.length - 1) c.addSpacer(medium ? 2 : 5) })
-  return hasButton
+  legs.forEach((l, i) => { legRow(c, l, !medium); if (i < legs.length - 1) c.addSpacer(medium ? 1 : 5) })
 }
 
 /**
@@ -2899,7 +2943,9 @@ function buildWidget (v, family) {
   w.backgroundColor = color('bg')
   const base = URLScheme.forRunningScript()
   const appURL = section => base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir + (section ? '&section=' + section : '')
-  const routeURL = v.tap === 'kakao' && v.landingURL ? v.landingURL : appURL('route')
+  // 카카오맵: 앱 길찾기 주소(kakaomap://) 우선, 없으면 응답의 웹 주소
+  const kakaoURL = v.kakaoURL || v.landingURL
+  const routeURL = v.tap === 'kakao' && kakaoURL ? kakaoURL : appURL('route')
   const small = family === 'small'
   const medium = family === 'medium'
   // 세로로 긴 위젯(extraLargePortrait 등)은 큰 위젯 + 날씨 비교표
@@ -2927,28 +2973,22 @@ function buildWidget (v, family) {
       }
     }
     w.addSpacer()
-    const foot = w.addStack()
-    foot.centerAlignContent()
-    text(foot, `${hm(v.fetchedAt)} 조회`, 10, null, 'sub')
-    foot.addSpacer()
-    refreshButton(foot, '갱신')
+    footer(w, `${hm(v.fetchedAt)} 조회`)
   } else {
     w.url = appURL()
-    w.setPadding(medium ? 10 : 12, medium ? 10 : 12, medium ? 10 : 12, medium ? 10 : 12)
+    w.setPadding(medium ? 8 : 12, medium ? 10 : 12, medium ? 6 : 10, medium ? 10 : 12)
     if (large) {
       weatherRows(card(w, appURL('weather'), 10), v.weather, !tall)
       w.addSpacer(8)
     }
-    const hasButton = routeBody(card(w, routeURL, medium ? 8 : 10), v, family)
+    routeBody(card(w, routeURL, medium ? 7 : 10), v, family)
     if (tall && v.weather && v.weather.ok) {
       w.addSpacer(8)
       weatherDetail(card(w, appURL('weather'), 10), v.weather, true)
     }
     w.addSpacer()
-    if (!medium || !hasButton) {
-      const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-      text(w, `교통 ${hm(v.fetchedAt)}${wx} 조회${hasButton ? '' : ' · 갱신은 iOS가 정해요'}`, 10, null, 'sub')
-    }
+    const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
+    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`)
   }
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)
