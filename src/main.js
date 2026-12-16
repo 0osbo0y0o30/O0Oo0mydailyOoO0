@@ -9,12 +9,12 @@
 //   storageDir: string                    FileManager.local() 안의 My Daily 전용 폴더
 //
 // 실행 위치별 분기
-//   단축어(자동화)  → 출근·퇴근 경로를 실시간으로 계산해 아이폰 알림 1개
+//   단축어(자동화)  → 출근·퇴근 경로를 실시간으로 계산해 아이폰 알림 1개 (우산·큰 기온 변화가 있으면 날씨 한 줄)
 //                    Parameter 필수: "출근" / "퇴근" / "자동"(14시 전 출근, 후 퇴근), "force" 를 더하면 주말·공휴일에도
 //                    (Parameter 가 비어 있으면 앱 실행과 구분할 수 없어 앱 화면이 열린다)
-//   위젯           → 그 방향의 "내 경로" 하나 (위젯 Parameter 에 "출근"/"퇴근" 고정 가능)
+//   위젯           → 그 방향의 "내 경로" 하나 (위젯 Parameter 에 "출근"/"퇴근" 고정 가능), 큰 위젯은 날씨 2줄 추가
 //   공유 시트       → 지도 앱 장소 링크를 집·회사로 저장
-//   앱             → 경로 비교(내 경로·추천·최단), 내 경로 지정, 설정
+//   앱             → 날씨(어제 비교·우산·옷차림), 경로 비교(내 경로·추천·최단), 내 경로 지정, 설정
 
 const { createStore } = require('./store')
 const { runApp, savePlaceFromText } = require('./ui/app')
@@ -22,6 +22,7 @@ const { buildWidget } = require('./ui/widget')
 const K = require('./ui/kit')
 const F = require('./fetch')
 const R = require('./route')
+const W = require('./weather')
 const Q = require('./transit/quota')
 const { skipReasonOf } = require('./holidays')
 const { seoulDateKey } = require('./time')
@@ -30,11 +31,31 @@ const Sec = require('./secrets')
 // 단축어 실행은 시간·메모리 제한이 있으므로 요청마다 짧게 (카카오 1번 + 실시간 동시 → 약 15초 안)
 const SHORTCUT_TIMEOUT_S = 7
 
+/** 주말·공휴일 판정 (네트워크 없이: 받아 둔 공휴일 목록 또는 기본 목록) */
+async function offDayFn (store) {
+  const extra = await F.loadHolidays({ store, now: new Date(), allowFetch: false }).catch(() => null)
+  return key => !!skipReasonOf(key, extra)
+}
+
+/** 알림용 날씨 한 줄. 실패하면 조용히 빼고 경로 알림은 그대로 보낸다 */
+async function weatherLine (store, settings, dir, timeoutS) {
+  try {
+    const w = await F.loadWeather({ store, settings, timeoutS })
+    if (!w.ok) return null
+    return W.notifyLine(w.pt, Date.now(), dir, await offDayFn(store))
+  } catch (e) { return null }
+}
+
 /** 경로 조회 → 알림. 방향마다 같은 identifier 라 새 알림이 이전 알림을 바꿔 쓴다 */
 async function sendRouteAlert (store, dir, timeoutS = 12) {
   const settings = store.loadSettings()
-  const res = await F.evaluate({ store, settings, dir, detail: 'main', timeoutS })
+  // 경로와 날씨를 동시에 (날씨는 캐시가 있으면 네트워크 없이)
+  const [res, weather] = await Promise.all([
+    F.evaluate({ store, settings, dir, detail: 'main', timeoutS }),
+    weatherLine(store, settings, dir, Math.min(5, timeoutS))
+  ])
   const msg = R.buildMessage({
+    weather,
     dir,
     nowMs: res.fetchedAt,
     error: res.ok ? null : res.error,
@@ -58,11 +79,20 @@ async function notify (dir, title, body) {
   await n.schedule()
 }
 
-async function widgetView (store, dir) {
+async function widgetView (store, dir, family) {
   const settings = store.loadSettings()
-  const v = { dir, message: null, mine: null, fetchedAt: Date.now() }
-  if (!settings.routes[dir]) { v.message = '앱에서 ' + R.DIR_LABEL[dir] + ' 내 경로를 지정해 주세요'; return v }
-  const res = await F.evaluate({ store, settings, dir, detail: 'main', timeoutS: 6 })
+  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null }
+  // 날씨는 큰 위젯에만
+  const weather = family === 'large'
+    ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)
+    : Promise.resolve(null)
+  if (!settings.routes[dir]) {
+    v.message = '앱에서 ' + R.DIR_LABEL[dir] + ' 내 경로를 지정해 주세요'
+    v.weather = await weather
+    return v
+  }
+  const [res, w] = await Promise.all([F.evaluate({ store, settings, dir, detail: 'main', timeoutS: 6 }), weather])
+  v.weather = w
   v.fetchedAt = res.fetchedAt
   if (!res.ok) v.message = '조회 불가 (' + res.error + ')'
   else if (res.mineMissing) v.message = '이번 조회에서 내 경로를 못 찾았어요. 눌러서 앱에서 확인해 주세요'
@@ -100,7 +130,7 @@ async function run (ctx) {
 
   if (config.runsInWidget) {
     try {
-      Script.setWidget(buildWidget(await widgetView(store, dir), config.widgetFamily))
+      Script.setWidget(buildWidget(await widgetView(store, dir, config.widgetFamily), config.widgetFamily))
     } catch (e) {
       Script.setWidget(buildWidget({ dir, message: '화면을 그리지 못했어요. 눌러서 앱에서 열어 주세요', mine: null, fetchedAt: Date.now() }, config.widgetFamily))
       throw e
@@ -123,6 +153,16 @@ async function run (ctx) {
     F.loadHolidays({ store, now: new Date(), allowFetch: true }).catch(() => null)
     await runApp({
       ...env,
+      weather: async () => {
+        const settings = store.loadSettings()
+        let point = null
+        if (!F.weatherPoint(settings)) {
+          const loc = await F.currentLocation().catch(() => null)
+          if (loc) point = { lat: loc.lat, lon: loc.lon, name: '지금 위치' }
+        }
+        const w = await F.loadWeather({ store, settings, point })
+        return w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w
+      },
       sendNow: d => sendRouteAlert(store, d),
       usage: () => Q.usageText(store.loadQuota(), seoulDateKey(new Date()))
     }, input.dir)

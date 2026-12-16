@@ -6,7 +6,9 @@ const PALETTE = {
   accent: ['#4B49C9', '#8E8CFF'],
   ok: ['#1E7B34', '#30D158'],
   caution: ['#7A5600', '#FFD60A'],
-  danger: ['#C4231A', '#FF6961']
+  danger: ['#C4231A', '#FF6961'],
+  warm: ['#B24A00', '#FF9F0A'],
+  cold: ['#0A5BC4', '#64B5FF']
 }
 
 function color (name) {

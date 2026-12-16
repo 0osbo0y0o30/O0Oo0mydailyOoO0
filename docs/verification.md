@@ -220,3 +220,18 @@
 - 새 동작 화면: `Run saved script named …`, **Input Type**(None/Text/Numbers/…/Dictionary or List), Allow Long Running, 실행 시 보기, **실행 시 열기**
 - [x] Input Type **Text** + "실행 시 열기" 끔 → 앱 화면 없이 알림 도착 (사용자 스크린샷)
 - Text 입력이 **목록**(항목 추가 형태)으로 보임 → `args.shortcutParameter` 가 배열일 수 있어 글자·배열·사전 모두 읽도록 수정 (0.4.2는 글자만 읽어 방향 입력이 무시될 수 있었음)
+
+## 15. 날씨 다시 넣기 (0.5.0, 2026-12-16)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| Open-Meteo 예보 변수 | 공식 문서 재확인 | hourly `temperature_2m`, `apparent_temperature`, `precipitation_probability`, `precipitation`, `weather_code`, `wind_speed_10m` / daily `temperature_2m_max`, `temperature_2m_min`, `uv_index_max` / `past_days`, `forecast_days`, `timezone`, `timeformat=unixtime`, `wind_speed_unit=ms` 모두 문서에 있음 | https://open-meteo.com/en/docs |
+| 키·저장 | 공식 확인(Phase 1 기록과 같음) | 비상업 무료, 키 없음. 카카오와 달리 응답 저장 제한 없음 → 정리한 예보를 `weather.json` 에 30분 재사용 | https://open-meteo.com/en/terms |
+| 어제 값 | 설계 | `past_days=1` 은 관측이 아닌 모델값 → 앱에 "어제 값은 관측이 아닌 모델값" 표시 | — |
+| 실제 응답 | **기기 확인 필요** | 이 개발 환경에서는 api.open-meteo.com 접속이 막혀 실제 응답을 받아 보지 못함. 응답 해석은 Phase 1 때 기기에서 확인된 코드와 같은 형식 | — |
+
+→ 설계 결정
+- 날씨 위치는 집(없으면 회사, 앱에서만 지금 위치). 좌표는 소수 3자리(약 100m)로 보내고 저장소에는 넣지 않음.
+- 단축어 알림은 경로와 날씨를 **동시에** 조회(날씨 5초 제한, 캐시 우선). 날씨 실패는 알림을 막지 않는다.
+- 위젯 날씨는 Large 에만(사용자 선택). Medium·Small 은 경로만.
+- 미세먼지·생활 지수는 이번 범위에서 뺌.

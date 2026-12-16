@@ -1,4 +1,4 @@
-// 경로·버스·지하철·공휴일 데이터 가져오기 (Scriptable 전역 사용: Request, Timer, Location)
+// 경로·버스·지하철·공휴일·날씨 데이터 가져오기 (Scriptable 전역 사용: Request, Timer, Location)
 //
 // - 키는 secrets.js(Keychain)에서만 읽는다. 오류 문구는 safeMessage()로 키를 지운다.
 // - 하루 호출 수를 세어 무료 한도 전에 멈춘다 (transit/quota.js).
@@ -12,6 +12,7 @@ const R = require('./route')
 const { parseCoordinates, firstUrl } = require('./placeLink')
 const Q = require('./transit/quota')
 const H = require('./holidays')
+const W = require('./weather')
 const { publicApiError, distanceM, sameName } = require('./transit/common')
 const { seoulDateKey } = require('./time')
 
@@ -379,4 +380,36 @@ async function loadHolidays ({ store, now, allowFetch }) {
   return Object.keys(merged).length ? merged : null
 }
 
-module.exports = { http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+
+// 날씨 예보는 키가 필요 없고 저장 제한도 없어(Open-Meteo) 30분 동안 다시 쓴다. 6시간 넘은 자료는 버린다.
+const WEATHER_FRESH_MS = 30 * 60000
+const WEATHER_STALE_MS = 6 * 3600000
+
+/** 날씨를 볼 곳: 집 → 회사 → (앱에서만) 지금 위치 */
+function weatherPoint (settings) {
+  const p = settings.places.home || settings.places.work
+  return p ? { lat: p.lat, lon: p.lon, name: p.name } : null
+}
+
+/**
+ * 예보 가져오기 (캐시 우선).
+ * @returns {Promise<{ ok, pt, fetchedAt, stale, place, error }>}
+ */
+async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.now() }) {
+  const where = point || weatherPoint(settings)
+  if (!where) return { ok: false, error: '집·회사 위치가 없어요', pt: null }
+  const cache = store.loadWeather()
+  const same = cache && cache.pt && Math.abs(cache.lat - where.lat) < 0.01 && Math.abs(cache.lon - where.lon) < 0.01
+  if (same && now - cache.fetchedAt < WEATHER_FRESH_MS) return { ok: true, pt: cache.pt, fetchedAt: cache.fetchedAt, stale: false, place: where.name || null }
+  try {
+    const pt = W.parseForecast(await http(W.forecastUrl(where), { timeoutS }))
+    const fetchedAt = Date.now()
+    store.saveWeather({ lat: where.lat, lon: where.lon, fetchedAt, pt })
+    return { ok: true, pt, fetchedAt, stale: false, place: where.name || null }
+  } catch (e) {
+    if (same && now - cache.fetchedAt < WEATHER_STALE_MS) return { ok: true, pt: cache.pt, fetchedAt: cache.fetchedAt, stale: true, place: where.name || null, error: clean(e) }
+    return { ok: false, error: clean(e), pt: null }
+  }
+}
+
+module.exports = { loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }

@@ -1,10 +1,11 @@
-// 앱 화면 (Scriptable 앱에서 My Daily 를 눌렀을 때) — 경로 비교·내 경로 지정·설정
+// 앱 화면 (Scriptable 앱에서 My Daily 를 눌렀을 때) — 날씨·경로 비교·내 경로 지정·설정
 // Scriptable 전역 사용: UITable, Alert, Safari, Location, Pasteboard
 
 const K = require('./kit')
 const Sec = require('../secrets')
 const F = require('../fetch')
 const R = require('../route')
+const W = require('../weather')
 const { updateStatusText } = require('../status')
 const { formatTime } = require('../time')
 
@@ -189,6 +190,31 @@ function renderResult (table, env, state, reload) {
   K.line(table, `${hm(res.fetchedAt)} 조회 · 실시간: 버스·지하철 도착 정보 / 추정: 카카오 소요시간 기준`, { small: true, height: 50 })
 }
 
+// ── 날씨 ──
+
+const TONE_WORD = { warm: '높음', cold: '낮음', same: '비슷' }
+
+function renderWeather (table, state) {
+  const wx = state.weather
+  K.header(table, '날씨', wx && wx.place ? wx.place + ' 기준' : null)
+  if (!wx) { K.line(table, state.weatherLoading ? '날씨 조회 중…' : '날씨 정보 없음', { small: true }); return }
+  if (!wx.ok) { K.line(table, '날씨 조회 불가 (' + wx.error + ')', { tone: 'danger', height: 50 }); return }
+  const b = wx.brief
+  K.kv(table, '지금', `${W.deg(b.now.temp)} ${b.now.sky.word}`, { note: `체감 ${W.deg(b.now.feel)}${b.now.wind != null ? ' · 바람 ' + Math.round(b.now.wind) + 'm/s' : ''}` })
+  K.line(table, b.headline.text, { bold: true, tone: b.headline.tone === 'warm' ? 'warm' : b.headline.tone === 'cold' ? 'cold' : 'ink' })
+  K.kv(table, `${b.dayLabel} 최고 / 최저`, `${W.deg(b.hi)} / ${W.deg(b.lo)}`)
+  for (const r of b.table) {
+    const diff = r.diff == null ? '' : ` (${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}, ${TONE_WORD[r.tone]})`
+    K.kv(table, `${b.dayLabel} ${r.name}`, `${W.deg(r.cur)}${diff}`, { tone: r.tone === 'same' ? 'ink' : r.tone, note: `${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)}` })
+  }
+  K.kv(table, '우산', b.umbrella.label, {
+    tone: b.umbrella.level >= 2 ? 'cold' : 'ink',
+    note: b.umbrella.items.length ? b.umbrella.items.map(i => `${i.name} ${W.UMBRELLA[i.state].label.replace(/ (권장|주의)$/, '')}`).join(' · ') + (b.rain ? ' · ' + b.rain.text : '') : '남은 시간대 없음'
+  })
+  if (b.outfit) K.line(table, b.outfit.lines[0], { bold: true, sub: b.outfit.lines[1], height: 56 })
+  K.line(table, `Open-Meteo 예보 · ${hm(wx.fetchedAt)} 조회${wx.stale ? ' (지난 자료)' : ''} · 어제 값은 관측이 아닌 모델값`, { small: true, height: 40 })
+}
+
 function render (env, table, state) {
   table.removeAllRows()
   const s = env.settings()
@@ -197,7 +223,11 @@ function render (env, table, state) {
   const dirLabel = R.DIR_LABEL[state.dir]
   const pinned = s.routes[state.dir]
 
-  K.header(table, 'My Daily', '출퇴근 경로 · 버스·지하철 실시간')
+  K.header(table, 'My Daily', '날씨 · 출퇴근 경로 · 버스·지하철 실시간')
+  renderWeather(table, state)
+
+  K.space(table)
+  K.header(table, '경로')
   K.kv(table, '방향', state.dir === 'toWork' ? '출근 (집 → 회사)' : '퇴근 (회사 → 집)', {
     note: '누르면 바꾸기',
     onSelect: async () => { state.dir = state.dir === 'toWork' ? 'toHome' : 'toWork'; state.result = null; await load(env, table, state) }
@@ -279,10 +309,14 @@ async function load (env, table, state) {
 async function runApp (env, dir) {
   const table = new UITable()
   table.showSeparators = true
-  const state = { dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false }
+  const state = { dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
   render(env, table, state)
   const shown = table.present(false)
+  const wx = env.weather
+    ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })).then(w => { state.weather = w; state.weatherLoading = false; render(env, table, state) })
+    : null
   await load(env, table, state)
+  await wx
   await shown
 }
 
