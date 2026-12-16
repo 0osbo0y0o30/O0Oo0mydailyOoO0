@@ -82,8 +82,8 @@ async function notify (dir, title, body) {
 async function widgetView (store, dir, family) {
   const settings = store.loadSettings()
   const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null }
-  // 날씨는 큰 위젯에만
-  const weather = family === 'large'
+  // 날씨는 큰 위젯(세로로 긴 위젯 포함)에만
+  const weather = family === 'large' || /^extraLarge/.test(family || '')
     ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)
     : Promise.resolve(null)
   if (!settings.routes[dir]) {
