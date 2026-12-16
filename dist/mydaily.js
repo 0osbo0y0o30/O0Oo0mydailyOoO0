@@ -1,4 +1,4 @@
-// My Daily 0.8.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.8.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -3319,7 +3319,8 @@ const PALETTE = {
   cold: ['#0A5BC4', '#64B5FF'],
   same: ['#6C6C70', '#AEAEB2'],
   card: ['#F2F2F7', '#232326'],
-  line: ['#E5E5EA', '#48484A']
+  line: ['#E5E5EA', '#48484A'],
+  btn: ['#E5E5EA', '#3A3A3C']
 }
 const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
 
@@ -3507,11 +3508,17 @@ function card (w, url, pad) {
  * setAction: 스택 내용(아이콘)을 버튼 모양으로 쓰고, 누르면 위젯에서 스크립트를 다시 실행한다.
  * setAction 이 없는 버전은 글자 버튼(addRefreshButton)으로, 둘 다 없으면 false.
  */
-function refreshIcon (parent) {
+function refreshIcon (parent, size = 26) {
   const b = parent.addStack()
   if (typeof b.setAction === 'function') {
-    b.setPadding(3, 6, 0, 0)
-    symbol(b, 'arrow.clockwise', 13, 'sub')
+    // 카카오맵 위젯처럼 회색 동그라미 버튼: 누르는 동안 iOS 가 버튼을 흐리게 해 눌린 게 보인다
+    b.size = new Size(size, size)
+    b.cornerRadius = size / 2
+    b.backgroundColor = color('btn')
+    b.centerAlignContent()
+    b.addSpacer()
+    symbol(b, 'arrow.clockwise', Math.round(size * 0.46), 'ink')
+    b.addSpacer()
     b.setAction('새로고침', { id: 'refresh' })
     return true
   }
@@ -3521,14 +3528,14 @@ function refreshIcon (parent) {
 }
 
 /** 맨 아래 줄: 왼쪽 조회 시각, 오른쪽 아래 새로고침 아이콘 */
-function footer (w, label, inset = 0, manual = false) {
+function footer (w, label, inset = 0, manual = false, size = 26) {
   const f = w.addStack()
-  f.bottomAlignContent()
+  f.centerAlignContent()
   if (inset) f.setPadding(0, inset, 0, inset - 2)
   const t = f.addStack()
   t.centerAlignContent()
   f.addSpacer()
-  const ok = refreshIcon(f)
+  const ok = refreshIcon(f, size)
   if (manual) {
     // 새로고침 아이콘으로 방금 다시 조회함: 체크 표시 + 초까지 + 강조색 (다음 자동 갱신 때 원래대로)
     symbol(t, 'checkmark.circle.fill', 10, 'accent')
@@ -3624,7 +3631,7 @@ function buildWidget (v, family) {
     }
     w.addSpacer()
     const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual)
+    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual, medium ? 22 : 26)
   }
   // 출퇴근 시간대에는 10분, 그 밖에는 드물게 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + (v.refreshMin || 10) * 60000)
