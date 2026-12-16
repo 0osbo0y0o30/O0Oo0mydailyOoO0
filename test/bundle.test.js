@@ -53,7 +53,7 @@ function apiResponse (url) {
   return null
 }
 
-function makeEnv ({ iosVersion, nowMs, loc, widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+function makeEnv ({ override, iosVersion, nowMs, loc, widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
   const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
@@ -61,6 +61,9 @@ function makeEnv ({ iosVersion, nowMs, loc, widgetAction, web, family, oldScript
     async loadString () {
       out.requests.push({ url: this.url, headers: this.headers })
       if (!network) throw new Error('네트워크 없음 ' + this.url)
+      // 시험별로 바꿔 줄 응답: { '주소 일부': 응답(문자열이면 그대로) }
+      const o = override && Object.keys(override).find(k => this.url.includes(k))
+      if (o) { this.response = { statusCode: 200 }; const v = override[o]; return typeof v === 'string' ? v : JSON.stringify(v) }
       const t = apiResponse(this.url)
       if (!t) throw new Error('모르는 주소 ' + this.url)
       this.response = { statusCode: 200 }
@@ -753,4 +756,49 @@ test('앱 설정: 위젯 배경 바꾸기', async () => {
   await e.run()
   assert.ok(e.out.web.pages.some(p => p.includes('위젯 배경') && p.includes('투명(유리)')))
   assert.equal(JSON.parse(fs.readFileSync(path.join(lib, 'settings.json'), 'utf8')).widgetBg, 'glass')
+})
+
+test('호출 줄이기: 한참 뒤 구간은 실시간 안 부름, 1분 안 실시간은 위젯끼리 같이 씀', async () => {
+  // 버스 3분 뒤, 지하철은 35분 뒤에 탐 → 지하철 실시간은 부르지 않는다
+  const far = { ...KAKAO, routes: [{ properties: { type: 'BUS_AND_SUBWAY', totalTime: 4200, transfers: 1 }, steps: [step('WALKING', 3), step('BUS', 30, ['앞정류장', '환승역'], ['5530']), step('WALKING', 2), step('SUBWAY', 20, ['환승역', '중간역', '도착역'], ['2호선']), step('WALKING', 5)] }] }
+  const lib = withSettings({ places: PLACES, routes: { toWork: MINE } })
+  const e = makeEnv({ override: { publictraffic: far }, mode: 'widget', family: 'medium', widgetParameter: '출근', libDir: lib })
+  await e.run()
+  assert.ok(!e.out.requests.some(r => r.url.includes('swopenAPI')))
+  assert.equal(e.out.requests.filter(r => r.url.includes('getStationByUid')).length, 1)
+  assert.match(widgetText(e.out.widget), /2 환승역 \d\d:\d\d 추정/)
+  // 곧바로 다른 위젯: 버스 실시간은 1분 안이라 다시 부르지 않는다 (카카오 경로는 매번)
+  const e2 = makeEnv({ override: { publictraffic: far }, mode: 'widget', family: 'large', widgetParameter: '출근', libDir: lib })
+  await e2.run()
+  assert.equal(e2.out.requests.filter(r => r.url.includes('getStationByUid')).length, 0)
+  assert.equal(e2.out.requests.filter(r => r.url.includes('publictraffic')).length, 1)
+  assert.match(widgetText(e2.out.widget), /5530 앞정류장 \d\d:\d\d 실시간/)
+  // 저장된 것은 버스 도착(받은 시각 포함)뿐, 카카오 경로는 없다
+  const live = JSON.parse(fs.readFileSync(path.join(lib, 'live.json'), 'utf8'))
+  assert.deepEqual(Object.keys(live), ['bus:seoul:22001'])
+  // 1분 지난 것은 버린다
+  live['bus:seoul:22001'].at -= 61000
+  fs.writeFileSync(path.join(lib, 'live.json'), JSON.stringify(live))
+  const e3 = makeEnv({ override: { publictraffic: far }, mode: 'widget', family: 'medium', widgetParameter: '출근', libDir: lib })
+  await e3.run()
+  assert.equal(e3.out.requests.filter(r => r.url.includes('getStationByUid')).length, 1)
+})
+
+test('경기 버스 활용신청을 안 했으면 경기 검색을 건너뛴다 (연결 테스트가 성공하면 다시)', async () => {
+  const lib = withSettings({ places: PLACES })
+  const denied = '<OpenAPI_ServiceResponse><cmmMsgHeader><returnAuthMsg>SERVICE_ACCESS_DENIED_ERROR</returnAuthMsg><returnReasonCode>20</returnReasonCode></cmmMsgHeader></OpenAPI_ServiceResponse>'
+  // 내 경로 지정(버스 정류장 찾기) → 경기 검색 실패(활용신청 필요) → 표시
+  let e = makeEnv({ override: { '6410000': denied }, mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['choice:1', 'sheet:0', 'sheet:-1', 'sheet:0'] })
+  await e.run()
+  assert.ok(e.out.requests.some(r => r.url.includes('6410000')))
+  assert.match(fs.readFileSync(path.join(lib, 'apis.json'), 'utf8'), /ggOff/)
+  // 다음부터는 경기 검색 없음
+  e = makeEnv({ mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['pickAll', 'sheet:1', 'sheet:-1', 'sheet:0'] })
+  await e.run()
+  assert.ok(!e.out.requests.some(r => r.url.includes('6410000')))
+  // 연결 테스트 성공 → 다시 씀
+  e = makeEnv({ mode: 'app', libDir: lib, web: ['settings', 'key:dataGoKr', 'sheet:1', 'sheet:0', 'back'] })
+  await e.run()
+  assert.ok(e.out.requests.some(r => r.url.includes('6410000')))
+  assert.doesNotMatch(fs.readFileSync(path.join(lib, 'apis.json'), 'utf8'), /ggOff/)
 })
