@@ -110,4 +110,12 @@ function nextHoliday (fromKey, extra) {
   return key ? { key, name: holidayName(key, extra) } : null
 }
 
-module.exports = { HOLIDAYS, COVERED_YEARS, holidayName, isYearCovered, nextHoliday, parseRestDe, restDeUrl, extraHasYear }
+/** 주말·공휴일이면 이유('주말' 또는 공휴일 이름), 아니면 null */
+function skipReasonOf (dateKey, extra) {
+  const [y, m, d] = dateKey.split('-').map(Number)
+  const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay()
+  if (wd === 0 || wd === 6) return '주말'
+  return holidayName(dateKey, extra)
+}
+
+module.exports = { skipReasonOf, HOLIDAYS, COVERED_YEARS, holidayName, isYearCovered, nextHoliday, parseRestDe, restDeUrl, extraHasYear }

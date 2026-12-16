@@ -1,0 +1,211 @@
+// 경로 고르기(내 경로 · 추천 · 최단) + 실시간 반영 계산 (순수 모듈 → Node 테스트)
+//
+// - 카카오 경로 목록은 매번 새로 받는다(저장 금지). "내 경로"로 저장하는 것은 사용자가 고른
+//   구간의 종류·탑승/하차 정류장 이름·노선 이름뿐이다(소요시간·좌표는 저장하지 않음).
+// - 데이터 종류를 항상 구분한다: 실시간(버스·지하철 도착 정보) / 추정(카카오 소요시간 기준) / 조회 불가.
+
+const { sameName, normRoute } = require('./transit/common')
+const { legName } = require('./transit/kakao')
+const T = require('./time')
+
+const DIR_LABEL = { toWork: '출근', toHome: '퇴근' }
+const MAX_LEGS = 6
+
+const isLeg = s => s && (s.type === 'BUS' || s.type === 'SUBWAY')
+
+/** 카카오 경로 → 저장할 "내 경로" (이름만) */
+function signatureOf (route) {
+  return {
+    legs: route.legs.map(l => ({
+      type: l.type,
+      from: l.stops[0] || '',
+      to: l.stops[l.stops.length - 1] || '',
+      names: l.vehicles.map(v => v.name).slice(0, 10)
+    })),
+    summary: route.summary
+  }
+}
+
+/** 저장된 "내 경로" 검증·정리. 이상하면 null */
+function cleanPinned (p) {
+  if (!p || !Array.isArray(p.legs) || !p.legs.length || p.legs.length > MAX_LEGS) return null
+  const str = (v, n) => String(v == null ? '' : v).trim().slice(0, n)
+  const legs = []
+  for (const l of p.legs) {
+    if (!l || (l.type !== 'BUS' && l.type !== 'SUBWAY')) return null
+    const leg = { type: l.type, from: str(l.from, 40), to: str(l.to, 40), names: Array.isArray(l.names) ? l.names.map(n => str(n, 20)).filter(Boolean).slice(0, 10) : [] }
+    if (!leg.from) return null
+    const s = l.stop
+    if (l.type === 'BUS' && s && (s.provider === 'seoul' || s.provider === 'gg') && str(s.id, 20)) {
+      leg.stop = { provider: s.provider, id: str(s.id, 20), name: str(s.name, 40), no: str(s.no, 10) }
+    }
+    legs.push(leg)
+  }
+  return { legs, summary: str(p.summary, 80) || legs.map(l => l.names[0] || '').join(' → ') }
+}
+
+function namesOverlap (a, b) {
+  const x = (a || []).map(normRoute)
+  return (b || []).some(n => x.includes(normRoute(n)))
+}
+
+/** 이번 조회 결과에서 "내 경로" 찾기. 정류장·역 순서가 같으면 같은 경로로 본다(노선이 겹치면 우선) */
+function findPinned (routes, pinned) {
+  if (!pinned || !pinned.legs || !pinned.legs.length) return null
+  const cand = (routes || []).filter(r => r.legs.length === pinned.legs.length &&
+    r.legs.every((l, i) => l.type === pinned.legs[i].type && sameName(l.stops[0], pinned.legs[i].from) && sameName(l.stops[l.stops.length - 1], pinned.legs[i].to)))
+  if (!cand.length) return null
+  const score = r => r.legs.filter((l, i) => namesOverlap(l.vehicles.map(v => v.name), pinned.legs[i].names)).length
+  cand.sort((a, b) => score(b) - score(a) || a.totalSec - b.totalSec)
+  return cand[0]
+}
+
+/**
+ * 보여 줄 경로들. 같은 경로면 이름을 합친다("추천 · 최단").
+ * @returns {{ list:[{key, labels, route}], mineMissing:boolean }}
+ */
+function choices (routes, pinned) {
+  const list = []
+  const add = (key, label, r) => {
+    if (!r) return
+    const ex = list.find(c => c.route === r)
+    if (ex) ex.labels.push(label)
+    else list.push({ key, labels: [label], route: r })
+  }
+  const mine = findPinned(routes, pinned)
+  add('mine', '내 경로', mine)
+  add('recommended', '추천', (routes || [])[0])
+  add('fastest', '최단', [...(routes || [])].sort((a, b) => a.totalSec - b.totalSec)[0])
+  return { list, mineMissing: !!(pinned && pinned.legs && pinned.legs.length && !mine) }
+}
+
+// ── 실시간 도착 → 절대 시각 목록 ──
+
+/** 버스 도착(bus.js 결과) 중 이 구간 노선만 → [{at, last}] */
+function busTimes (arrivals, names, fetchedAt) {
+  const want = (names || []).map(normRoute)
+  const out = []
+  for (const a of arrivals || []) {
+    if (want.length && !want.includes(normRoute(a.route))) continue
+    for (const b of a.buses) out.push({ at: fetchedAt + b.sec * 1000, last: !!b.last })
+  }
+  return out.sort((x, y) => x.at - y.at)
+}
+
+/**
+ * 지하철 도착(subway.js 결과) 중 이 구간 방향만 → [{at, last}]
+ * 방향은 "다음 역 방면"으로 고른다 (예: 'X행 - 다음역방면'). 노선 이름이 맞으면 그 노선만.
+ */
+function subwayTimes (trains, step, nowMs) {
+  const next = step.stops[1] || step.stops[step.stops.length - 1]
+  const lineNames = (step.vehicles || []).map(v => normRoute(v.name))
+  let list = (trains || []).filter(t => t.sec != null)
+  const byLine = list.filter(t => lineNames.some(n => n && (n.includes(normRoute(t.line)) || normRoute(t.line).includes(n))))
+  if (byLine.length) list = byLine
+  const toward = t => {
+    const m = /-\s*(.+?)\s*방면/.exec(t.heading)
+    return m ? m[1] : ''
+  }
+  list = list.filter(t => next && sameName(toward(t), next))
+  return list.map(t => ({ at: nowMs + t.sec * 1000, last: !!t.last })).sort((x, y) => x.at - y.at)
+}
+
+/**
+ * 지금 출발 기준 시간표 만들기.
+ * @param {object} route 카카오 경로
+ * @param {Array} rt 구간(탑승 구간)별 실시간 { ok, times:[{at,last}], error }
+ * @returns {{ leaveBy, arriveAt, minutes, firstRealtime, legs:[{type, name, from, to, boardAt, kind, note, last}] }}
+ */
+function timeline (route, rt, nowMs) {
+  let t = nowMs
+  let walkBefore = 0
+  let firstBoard = null
+  let li = 0
+  const legs = []
+  for (const step of route.steps) {
+    if (!isLeg(step)) {
+      t += step.sec * 1000
+      if (firstBoard == null) walkBefore += step.sec * 1000
+      continue
+    }
+    const r = rt && rt[li]
+    li++
+    let board = t
+    let kind = 'estimated'
+    let note = null
+    let last = false
+    if (r && r.ok) {
+      const nx = r.times.find(x => x.at >= t - 30000)
+      if (nx) { board = Math.max(t, nx.at); kind = 'realtime'; last = nx.last } else note = '다음 차 정보 없음'
+    } else {
+      note = r && r.error ? r.error : '실시간 없음'
+    }
+    if (firstBoard == null) firstBoard = board
+    legs.push({ type: step.type, name: legName(step), from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
+    t = board + step.sec * 1000
+  }
+  const firstRealtime = !!legs[0] && legs[0].kind === 'realtime'
+  return {
+    leaveBy: firstRealtime ? firstBoard - walkBefore : nowMs,
+    arriveAt: t,
+    minutes: Math.round((t - nowMs) / 60000),
+    firstRealtime,
+    legs
+  }
+}
+
+// ── 문구 ──
+
+const hm = ms => T.formatTime(new Date(ms))
+
+function headline (plan, nowMs) {
+  if (!plan.firstRealtime) return `지금 출발하면 ${hm(plan.arriveAt)} 도착 (추정, ${plan.minutes}분)`
+  const leave = plan.leaveBy - nowMs < 60000 ? '지금 출발' : `${hm(plan.leaveBy)} 출발`
+  const est = plan.legs.some(l => l.kind !== 'realtime') ? ', 일부 추정' : ''
+  return `${leave} → ${hm(plan.arriveAt)} 도착 (${Math.round((plan.arriveAt - nowMs) / 60000)}분${est})`
+}
+
+function legLine (l) {
+  const what = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
+  const tag = l.kind === 'realtime' ? (l.last ? ' 막차' : '') : ' 추정'
+  return `${what} · ${l.from} ${hm(l.boardAt)}${tag}`
+}
+
+function dirOf (nowMs) {
+  return T.seoulMinutesOfDay(new Date(nowMs)) < 14 * 60 ? 'toWork' : 'toHome'
+}
+
+/** 단축어 입력 → { force, dir } ('force', '출근', '퇴근', 'toWork', 'toHome' 등, 섞어도 됨) */
+function parseInput (v) {
+  const s = String(v || '').toLowerCase()
+  return {
+    force: /force|now|지금|강제/.test(s),
+    dir: /towork|출근|work\b/.test(s) ? 'toWork' : /tohome|퇴근|home\b/.test(s) ? 'toHome' : null
+  }
+}
+
+/**
+ * 알림 문구.
+ * @param {object} p
+ * @param {'toWork'|'toHome'} p.dir
+ * @param {number} p.nowMs
+ * @param {string|null} p.error 경로 자체를 못 받은 이유
+ * @param {{key, labels, route, plan}|null} p.main 알림에 자세히 보여 줄 경로 (내 경로, 없으면 추천)
+ * @param {Array} p.others 나머지 경로(카카오 예상만)
+ * @param {boolean} p.mineMissing
+ */
+function buildMessage ({ dir, nowMs, error, main, others, mineMissing }) {
+  const label = DIR_LABEL[dir]
+  if (error || !main) {
+    return { title: `${label} 경로 · ${hm(nowMs)}`, body: '경로 조회 불가' + (error ? ` (${error})` : ''), ok: false }
+  }
+  const lines = []
+  if (mineMissing) lines.push('이번 조회에서 내 경로를 못 찾아 추천 경로로 보여 드려요')
+  lines.push(headline(main.plan, nowMs))
+  for (const l of main.plan.legs) lines.push(legLine(l))
+  const o = (others || []).map(c => `${c.labels.join('·')} ${hm(nowMs + c.route.totalSec * 1000)}`)
+  if (o.length) lines.push(`참고: ${o.join(' · ')} 도착 (카카오 예상)`)
+  return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
+}
+
+module.exports = { DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }

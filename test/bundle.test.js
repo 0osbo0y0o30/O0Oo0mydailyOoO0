@@ -9,27 +9,49 @@ const path = require('path')
 const vm = require('vm')
 
 const BUNDLE = fs.readFileSync(path.join(__dirname, '..', 'dist', 'mydaily.js'), 'utf8')
-const KEY = 'TESTKEY' + 'x'.repeat(30) + '=='
-const KEY_ID = 'mydaily.key.dataGoKr'
+const KEYS = {
+  'mydaily.key.kakao': 'a1b2c3d4'.repeat(4),
+  'mydaily.key.seoulSubway': 'Sub' + 'w'.repeat(25),
+  'mydaily.key.dataGoKr': 'TESTKEY' + 'x'.repeat(30) + '=='
+}
+const NOW_KST = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 19).replace('T', ' ')
+
+function step (type, min, stops, vehicles, pt) {
+  return { properties: { type, time: min * 60, distance: 100, stops: (stops || []).map(name => ({ name })), vehicles: (vehicles || []).map(name => ({ name, type: '간선' })), guidance: '' }, path: { points: [pt || [127.0, 37.5]] } }
+}
+const KAKAO = {
+  status: 'OK',
+  properties: { landingURL: 'https://map.kakao.com/link/by/traffic/test' },
+  routes: [
+    { properties: { type: 'SUBWAY', totalTime: 3000, transfers: 0 }, steps: [step('WALKING', 8), step('SUBWAY', 40, ['가역', '나역', '도착역'], ['4호선']), step('WALKING', 2)] },
+    { properties: { type: 'BUS_AND_SUBWAY', totalTime: 2400, transfers: 1 }, steps: [step('WALKING', 3), step('BUS', 10, ['앞정류장', '환승역'], ['5530']), step('WALKING', 2), step('SUBWAY', 20, ['환승역', '중간역', '도착역'], ['2호선']), step('WALKING', 5)] }
+  ]
+}
 
 function apiResponse (url) {
-  if (url.includes('ws.bus.go.kr') && url.includes('getStationByUid')) {
-    return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ rtNm: '5530', adirection: '사당', arrmsg1: '6분후[3번째 전]', arrmsg2: '15분후[8번째 전]' }, { rtNm: '9000', arrmsg1: '2분후[1번째 전]' }] } }
+  if (url.includes('dapi.kakao.com/v2/routing/publictraffic')) return KAKAO
+  if (url.includes('dapi.kakao.com/v2/local/search')) return { documents: [{ id: '1', place_name: '테스트 회사', road_address_name: '어딘가로 1', x: '127.1', y: '37.6' }] }
+  if (url.includes('getStationByUid')) return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ rtNm: '5530', adirection: '사당', arrmsg1: '6분후[3번째 전]', arrmsg2: '15분후[8번째 전]' }, { rtNm: '9000', arrmsg1: '2분후[1번째 전]' }] } }
+  if (url.includes('getStationByName')) return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ arsId: '22001', stNm: '앞정류장', tmX: '127.0', tmY: '37.5' }, { arsId: '22002', stNm: '앞정류장', tmX: '127.01', tmY: '37.51' }] } }
+  if (url.includes('swopenAPI.seoul.go.kr') && url.includes(encodeURIComponent('환승'))) {
+    return { realtimeArrivalList: [
+      { subwayId: '1002', updnLine: '내선', trainLineNm: 'X행 - 중간역방면', bstatnNm: 'X', barvlDt: '1500', recptnDt: NOW_KST(), arvlMsg2: '25분 후', arvlCd: '99', lstcarAt: '0' },
+      { subwayId: '1002', updnLine: '외선', trainLineNm: 'Y행 - 반대역방면', bstatnNm: 'Y', barvlDt: '60', recptnDt: NOW_KST(), arvlMsg2: '1분 후', arvlCd: '99', lstcarAt: '0' }
+    ] }
   }
-  if (url.includes('ws.bus.go.kr')) return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ arsId: '22001', stNm: '테스트정류장', tmX: '127.0', tmY: '37.5' }] } }
-  if (url.includes('getBusArrivalListv2')) return { response: { msgHeader: { resultCode: 0 }, msgBody: { busArrivalList: [{ routeName: 11, routeDestName: '종점', predictTime1: 7, predictTime2: 20, remainSeatCnt1: 5, flag: 'RUN' }] } } }
+  if (url.includes('swopenAPI.seoul.go.kr')) return { status: 500, code: 'INFO-200', message: '해당하는 데이터가 없습니다.' }
   if (url.includes('6410000')) return { response: { msgHeader: { resultCode: 4 } } }
   if (url.includes('B090041')) return { response: { header: { resultCode: '00' }, body: { items: '' } } }
   return null
 }
 
-function makeEnv ({ mode, libDir, shortcutParameter, network = true, keys = {} }) {
-  const out = { widgetTexts: [], shortcutOutput: null, notifications: [], table: null, requests: [] }
+function makeEnv ({ mode, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+  const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
     constructor (url) { this.url = url; this.response = null; this.headers = {} }
     async loadString () {
-      out.requests.push(this.url)
+      out.requests.push({ url: this.url, headers: this.headers })
       if (!network) throw new Error('네트워크 없음 ' + this.url)
       const t = apiResponse(this.url)
       if (!t) throw new Error('모르는 주소 ' + this.url)
@@ -38,7 +60,7 @@ function makeEnv ({ mode, libDir, shortcutParameter, network = true, keys = {} }
     }
   }
   class Notification {
-    async schedule () { out.notifications.push({ id: this.identifier, thread: this.threadIdentifier, title: this.title, body: this.body }) }
+    async schedule () { out.notifications.push({ id: this.identifier, thread: this.threadIdentifier, title: this.title, body: this.body, url: this.openURL }) }
   }
   class UITableRow {
     constructor () { this.cells = [] }
@@ -58,11 +80,12 @@ function makeEnv ({ mode, libDir, shortcutParameter, network = true, keys = {} }
     addTextField () {}
     addSecureTextField () {}
     textFieldValue () { return '' }
-    async presentAlert () { return 0 }
-    async presentSheet () { return -1 }
+    async presentAlert () { out.alerts.push(this.title + ': ' + (this.message || '')); return 0 }
+    async presentSheet () { return sheet.length ? sheet.shift() : -1 }
   }
   class ListWidget {
-    addText (t) { out.widgetTexts.push(t); return {} }
+    constructor () { this.texts = []; out.widget = this }
+    addText (t) { this.texts.push(t); return {} }
     addSpacer () {}
   }
   const fm = {
@@ -82,16 +105,22 @@ function makeEnv ({ mode, libDir, shortcutParameter, network = true, keys = {} }
     UITableRow,
     Alert,
     Notification,
-    Color: Object.assign(function Color (hex) { this.hex = hex }, { dynamic: (a, b) => ({ a, b }), gray: () => ({}) }),
+    Color: Object.assign(function Color (hex) { this.hex = hex }, { dynamic: (a, b) => ({ a, b }) }),
     Font: { boldSystemFont: () => ({}), systemFont: () => ({}), semiboldSystemFont: () => ({}) },
     URLScheme: { forRunningScript: () => 'scriptable:///run/My%20Daily' },
     Script: { setWidget () {}, setShortcutOutput: v => { out.shortcutOutput = v } },
     Safari: { open () {} },
+    Pasteboard: { pasteString: () => '' },
     FileManager: { local: () => fm },
     Request,
-    Location: { setAccuracyToHundredMeters () {}, current: async () => ({ latitude: 37.5, longitude: 127.0 }) },
+    Location: {
+      setAccuracyToHundredMeters () {},
+      setAccuracyToBest () {},
+      current: async () => ({ latitude: 37.5, longitude: 127.0 }),
+      reverseGeocode: async () => [{ locality: '어느구', subLocality: '어느동' }]
+    },
     config: { runsInWidget: mode === 'widget', runsInApp: mode === 'app', widgetFamily: mode === 'widget' ? 'large' : null },
-    args: { queryParameters: {}, shortcutParameter: shortcutParameter || null },
+    args: { queryParameters: query || {}, shortcutParameter: shortcutParameter || null, widgetParameter: widgetParameter || null, urls: [], plainTexts: [] },
     Keychain: {
       contains: k => Object.prototype.hasOwnProperty.call(keys, k),
       get: k => { if (!(k in keys)) throw new Error('없음'); return keys[k] },
@@ -114,94 +143,123 @@ function makeEnv ({ mode, libDir, shortcutParameter, network = true, keys = {} }
 }
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'md-'))
-const seoulStop = { kind: 'bus', provider: 'seoul', id: '22001', no: '22001', name: '집앞정류장', region: '서울', routes: ['5530'], walkMin: 3 }
-const ggStop = { kind: 'bus', provider: 'gg', id: '200000001', no: '12345', name: '경기정류장', region: '경기', routes: [], walkMin: 2 }
+const PLACES = { home: { name: '집', lat: 37.5, lon: 127.0 }, work: { name: '회사', lat: 37.6, lon: 127.1 } }
+const MINE = { legs: [{ type: 'BUS', from: '앞정류장', to: '환승역', names: ['5530'], stop: { provider: 'seoul', id: '22001', name: '앞정류장', no: '22001' } }, { type: 'SUBWAY', from: '환승역', to: '도착역', names: ['2호선'] }], summary: '5530 → 2호선' }
 function withSettings (s) {
   const dir = tmp()
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(s))
   return dir
 }
 const tableText = t => t.rows.flatMap(r => r.cells.flatMap(c => [c.title, c.subtitle])).filter(Boolean).join('\n')
+const noKeys = s => { for (const v of Object.values(KEYS)) assert.ok(!s.includes(v), '키가 보임') }
 
-test('위젯은 더 이상 쓰지 않는다는 안내만 그린다', async () => {
-  const e = makeEnv({ mode: 'widget', libDir: tmp() })
+test('위젯: 내 경로가 없으면 지정 안내, 조회하지 않음', async () => {
+  const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES }) })
   await e.run()
-  assert.match(e.out.widgetTexts.join('\n'), /위젯을 제거해 주세요/)
+  assert.match(e.out.widget.texts.join('\n'), /앱에서 출근 내 경로를 지정해 주세요/)
   assert.equal(e.out.requests.length, 0)
 })
 
-test('단축어 force 실행 → 알림 1개, 설정한 노선과 남은 시간, 키는 안 보임', async () => {
-  const e = makeEnv({ mode: 'shortcut', shortcutParameter: 'force', libDir: withSettings({ stops: [seoulStop, ggStop] }), keys: { [KEY_ID]: KEY } })
+test('위젯: 내 경로 하나만 실시간으로 (출발 시각·구간)', async () => {
+  const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await e.run()
+  const t = e.out.widget.texts.join('\n')
+  assert.match(t, /출근 · 내 경로/)
+  assert.match(t, /^\d\d:\d\d 출발$/m)
+  assert.match(t, /버스 5530 · 앞정류장 \d\d:\d\d$/m)
+  assert.match(t, /2호선 · 환승역 \d\d:\d\d$/m) // 실시간 (추정 아님)
+  assert.doesNotMatch(t, /추천|최단/)
+  // 내 경로는 저장된 정류장을 쓰므로 정류장 검색을 하지 않는다
+  assert.ok(!e.out.requests.some(r => r.url.includes('getStationByName')))
+  assert.equal(e.out.requests.find(r => r.url.includes('dapi.kakao.com')).headers.Authorization, 'KakaoAK ' + KEYS['mydaily.key.kakao'])
+})
+
+test('단축어 "출근 force" → 출근 알림: 내 경로 + 추천·최단 참고, 키는 안 보임', async () => {
+  const e = makeEnv({ mode: 'shortcut', shortcutParameter: '출근 force', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
   await e.run()
   assert.equal(e.out.notifications.length, 1)
   const n = e.out.notifications[0]
-  assert.equal(n.id, 'mydaily.bus')
-  assert.match(n.title, /^집 앞 버스 · \d\d:\d\d$/)
-  assert.match(n.body, /5530 \(사당\) 6분 · 15분 → \d\d:\d\d 출발/)
-  assert.doesNotMatch(n.body, /9000/) // 설정 안 한 노선
-  assert.match(n.body, /11 \(종점\) 7분\(빈자리 5\)/)
-  assert.ok(!(n.body + e.out.shortcutOutput).includes(KEY))
-  assert.match(e.out.shortcutOutput, /집 앞 버스/)
+  assert.equal(n.id, 'mydaily.route.toWork')
+  assert.match(n.title, /^출근 · 내 경로·최단 · \d\d:\d\d$/)
+  assert.match(n.body, /출발 → \d\d:\d\d 도착/)
+  assert.match(n.body, /버스 5530 · 앞정류장/)
+  assert.match(n.body, /참고: 추천 \d\d:\d\d 도착 \(카카오 예상\)/)
+  assert.match(n.url, /dir=toWork/)
+  noKeys(n.body + e.out.shortcutOutput)
 })
 
-test('정류장이 없으면 앱에서 등록하라는 알림', async () => {
-  const e = makeEnv({ mode: 'shortcut', shortcutParameter: 'force', libDir: tmp(), keys: { [KEY_ID]: KEY } })
+test('단축어 "퇴근 force", 내 경로 없음 → 추천 경로로, 버스 정류장은 이름·위치로 찾음', async () => {
+  const e = makeEnv({ mode: 'shortcut', shortcutParameter: '퇴근 force', libDir: withSettings({ places: PLACES }) })
   await e.run()
-  assert.match(e.out.notifications[0].body, /정류장을 먼저 등록/)
+  const n = e.out.notifications[0]
+  assert.equal(n.id, 'mydaily.route.toHome')
+  assert.match(n.title, /^퇴근 · 추천 · /)
+  assert.match(n.body, /4호선 · 가역 \d\d:\d\d 추정/) // 서울 밖 역 → 실시간 없음 → 추정
+  assert.match(n.body, /지금 출발하면 .* \(추정/)
 })
 
-test('네트워크가 끊기거나 키가 없으면 조회 불가로 알린다 (지어내지 않음)', async () => {
-  const e = makeEnv({ mode: 'shortcut', shortcutParameter: 'force', network: false, libDir: withSettings({ stops: [seoulStop] }), keys: { [KEY_ID]: KEY } })
-  await e.run()
-  assert.match(e.out.notifications[0].body, /집앞정류장: 조회 불가 \(/)
-  assert.ok(!e.out.notifications[0].body.includes(KEY))
-  const e2 = makeEnv({ mode: 'shortcut', shortcutParameter: 'force', libDir: withSettings({ stops: [seoulStop] }) })
-  await e2.run()
-  assert.match(e2.out.notifications[0].body, /조회 불가 \(공공데이터포털 키 없음\)/)
+test('집·회사가 없거나, 네트워크가 끊기면 조회 불가로 알린다', async () => {
+  const a = makeEnv({ mode: 'shortcut', shortcutParameter: 'force 출근', libDir: tmp() })
+  await a.run()
+  assert.match(a.out.notifications[0].body, /경로 조회 불가 \(앱에서 집·회사 위치를 먼저 지정해 주세요\)/)
+  const b = makeEnv({ mode: 'shortcut', shortcutParameter: 'force 출근', network: false, libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await b.run()
+  assert.match(b.out.notifications[0].body, /^경로 조회 불가 \(/)
+  noKeys(b.out.notifications[0].body)
 })
 
-test('자동 실행: 주말·공휴일이면 보내지 않고, 평일이면 보낸다', async () => {
-  const e = makeEnv({ mode: 'shortcut', libDir: withSettings({ stops: [seoulStop] }), keys: { [KEY_ID]: KEY } })
+test('버스·지하철 키가 없으면 카카오 소요시간으로 추정이라고 쓴다', async () => {
+  const e = makeEnv({ mode: 'shortcut', shortcutParameter: 'force 출근', keys: { 'mydaily.key.kakao': KEYS['mydaily.key.kakao'] }, libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
   await e.run()
-  const kst = new Date(Date.now() + 9 * 3600000)
-  const weekend = kst.getUTCDay() === 0 || kst.getUTCDay() === 6
+  const body = e.out.notifications[0].body
+  assert.match(body, /지금 출발하면 .* \(추정/)
+  assert.match(body, /버스 5530 · 앞정류장 \d\d:\d\d 추정/)
+})
+
+test('자동 실행: 주말·공휴일이면 보내지 않는다', async () => {
+  const e = makeEnv({ mode: 'shortcut', shortcutParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await e.run()
   if (/쉬는 날/.test(e.out.shortcutOutput)) assert.equal(e.out.notifications.length, 0)
   else assert.equal(e.out.notifications.length, 1)
-  if (weekend) assert.match(e.out.shortcutOutput, /쉬는 날\(주말\)/)
 })
 
-test('앱 화면: 정류장·키 상태·예전 데이터 정리 버튼', async () => {
-  const dir = withSettings({ transit: { toWork: [seoulStop], toHome: [] }, schedule: {} })
-  fs.writeFileSync(path.join(dir, 'state.json'), '{}')
-  const e = makeEnv({ mode: 'app', libDir: dir, keys: { [KEY_ID]: KEY, 'mydaily.key.kakao': 'old' } })
+test('앱: 내 경로·추천·최단 비교 → 추천을 내 경로로 지정', async () => {
+  const dir = withSettings({ places: PLACES, routes: { toWork: MINE } })
+  // 추천 줄 → 시트 0번 "이 경로를 내 경로로 지정"
+  const e = makeEnv({ mode: 'app', libDir: dir, query: { dir: 'toWork' }, sheet: [0] })
   await e.run()
   const text = tableText(e.out.table)
-  assert.match(text, /지금 알림 보내기/)
-  assert.match(text, /집앞정류장 \(22001\)/) // 예전 출근 정류장을 그대로 가져옴
-  assert.match(text, /서울 · 걸어서 3분 · 노선 5530/)
-  assert.match(text, /공공데이터포털 인증키\n[^\n]*\n저장됨/)
-  assert.match(text, /예전 버전 데이터·키 지우기/)
-  assert.ok(!text.includes(KEY))
+  assert.match(text, /출근 \(집 → 회사\)/)
+  assert.match(text, /내 경로 · 최단 {2}5530 → 2호선/)
+  assert.match(text, /추천 {2}4호선/)
+  assert.match(text, /\d\d:\d\d 출발 → \d\d:\d\d 도착/)
+  assert.match(text, /카카오 REST API 키\n[^\n]*\n저장됨/)
+  noKeys(text)
+  const rec = e.out.table.rows.find(r => r.cells.some(c => /^추천 {2}/.test(c.title)))
+  await rec.onSelect()
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))
+  assert.equal(saved.routes.toWork.summary, '4호선')
+  assert.doesNotMatch(JSON.stringify(saved.routes), /sec|min|lat|start/) // 이름만 저장
+  assert.match(e.out.alerts.join('\n'), /출근 내 경로로 저장했어요/)
+})
 
-  // "지금 알림 보내기" → 알림 + 화면에 결과
-  const btn = e.out.table.rows.find(r => r.cells.some(c => c.title === '지금 알림 보내기'))
+test('앱: 버스 경로를 지정하면 정류장을 위치로 찾아 저장 (이름·번호만)', async () => {
+  const dir = withSettings({ places: PLACES })
+  const e = makeEnv({ mode: 'app', libDir: dir, query: { dir: 'toWork' }, sheet: [1] })
+  await e.run()
+  const btn = e.out.table.rows.find(r => r.cells.some(c => c.title === '전체 경로에서 내 경로 고르기'))
   await btn.onSelect()
-  assert.equal(e.out.notifications.length, 1)
-  assert.match(tableText(e.out.table), /5530 \(사당\)/)
-
-  // 예전 데이터 지우기 (확인 창은 0 = 지우기)
-  const legacy = e.out.table.rows.find(r => r.cells.some(c => c.title === '예전 버전 데이터·키 지우기'))
-  await legacy.onSelect()
-  assert.equal(fs.existsSync(path.join(dir, 'state.json')), false)
-  assert.doesNotMatch(tableText(e.out.table), /예전 버전 데이터/)
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))
+  assert.deepEqual(saved.routes.toWork.legs[0].stop, { provider: 'seoul', id: '22001', name: '앞정류장', no: '22001' })
+  assert.match(tableText(e.out.table), /내 경로 · 최단/)
 })
 
-test('앱 화면: 처음 실행 (키·정류장 없음)', async () => {
-  const e = makeEnv({ mode: 'app', libDir: tmp() })
+test('앱: 처음 실행 (키·장소 없음)', async () => {
+  const e = makeEnv({ mode: 'app', libDir: tmp(), keys: {} })
   await e.run()
   const text = tableText(e.out.table)
-  assert.match(text, /정류장 \(0\/3\)/)
-  assert.match(text, /\+ 정류장 추가/)
-  assert.match(text, /공공데이터포털 인증키\n[^\n]*\n없음/)
-  assert.doesNotMatch(text, /예전 버전/)
+  assert.match(text, /경로 조회 불가 \(카카오 키를 먼저 넣어 주세요\)/)
+  assert.match(text, /집\n미지정/)
+  assert.match(text, /서울 실시간 지하철 인증키\n[^\n]*\n없음/)
+  assert.equal(e.out.requests.length, 0)
 })

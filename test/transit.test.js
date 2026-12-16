@@ -2,6 +2,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const C = require('../src/transit/common')
+const K = require('../src/transit/kakao')
+const Sub = require('../src/transit/subway')
 const B = require('../src/transit/bus')
 const Q = require('../src/transit/quota')
 const H = require('../src/holidays')
@@ -41,6 +43,79 @@ test('거리 계산', () => {
   assert.ok(d > 100 && d < 120)
 })
 
+// ── 카카오 ──
+function kakaoRoute (steps, totalMin) {
+  return {
+    properties: { type: 'BUS_AND_SUBWAY', totalTime: totalMin * 60, transfers: steps.filter(s => s[0] !== 'WALKING').length - 1, fare: { value: 1650 } },
+    steps: steps.map(([type, min, stops, vehicles]) => ({
+      properties: { type, time: min * 60, distance: 100, stops: (stops || []).map(name => ({ name })), vehicles: (vehicles || []).map(name => ({ name, type: '간선' })), guidance: '' }
+    }))
+  }
+}
+const KAKAO = {
+  status: 'OK',
+  properties: { total: 3, landingURL: 'https://map.kakao.com/link/by/traffic/a' },
+  routes: [
+    kakaoRoute([['WALKING', 4], ['SUBWAY', 40, ['테스트역', '중간역', '도착역'], ['4호선']], ['WALKING', 6]], 50),
+    kakaoRoute([['WALKING', 3], ['BUS', 30, ['앞정류장', '환승역'], ['5530', '3']], ['SUBWAY', 20, ['환승역', '도착역'], ['2호선']], ['WALKING', 5]], 58),
+    kakaoRoute([['WALKING', 5], ['BUS', 55, ['다른정류장', '도착'], ['9000']], ['WALKING', 5]], 65)
+  ]
+}
+
+test('카카오 경로 응답을 정리한다', () => {
+  const r = K.parseRoute(KAKAO)
+  assert.ok(r.ok)
+  assert.equal(r.routes.length, 3)
+  assert.equal(r.routes[0].totalMin, 50)
+  assert.equal(r.routes[1].summary, '5530·3 → 2호선')
+  assert.equal(r.landingURL, 'https://map.kakao.com/link/by/traffic/a')
+  assert.equal(K.parseRoute({ status: 'NO_RESULTS' }).ok, false)
+  assert.match(K.parseRoute({ status: 'STARTNODES_NULL' }).error, /출발지/)
+})
+
+test('카카오 장소 검색 결과', () => {
+  const r = K.parseSearch({ documents: [{ id: '1', place_name: '어느 회사', road_address_name: '서울 어딘가로 1', x: '127.01', y: '37.51' }, { place_name: '좌표없음' }] })
+  assert.equal(r.length, 1)
+  assert.equal(r[0].lat, 37.51)
+  assert.match(K.searchUrl('회사 이름', { lat: 37.5, lon: 127 }), /query=%ED%9A%8C/)
+})
+
+// ── 지하철 ──
+const NOW = Date.UTC(2026, 11, 15, 23, 10, 30) // 2026-12-16 08:10:30 KST
+const rec = '2026-12-16 08:10:00'
+function train (o) {
+  return { subwayId: '1004', updnLine: '상행', trainLineNm: '당고개행 - 다음역방면', statnNm: '테스트', bstatnNm: '당고개', barvlDt: '0', recptnDt: rec, arvlMsg2: '', arvlCd: '99', lstcarAt: '0', btrainSttus: '일반', ...o }
+}
+
+test('지하철: 남은 시간을 정보 생성 시각만큼 보정한다', () => {
+  const r = Sub.parseArrivals({ realtimeArrivalList: [
+    train({ barvlDt: '180' }),
+    train({ arvlMsg2: '5분 후 (어느역)' }),
+    train({ arvlMsg2: '[4]번째 전역 (앞역)' }),
+    train({ arvlCd: '2', arvlMsg2: '테스트 출발' }),
+    train({ arvlCd: '1', arvlMsg2: '테스트 도착' }),
+    train({ updnLine: '하행', trainLineNm: '오이도행 - 앞역방면', barvlDt: '60' })
+  ] }, NOW)
+  assert.ok(r.ok)
+  const secs = r.trains.map(t => t.sec)
+  assert.deepEqual(secs, [0, 30, 150, 270, 510]) // 30초 지연 보정, 출발한 열차 제외
+  assert.equal(r.trains.find(t => t.sec === 510).kind, 'estimated')
+  const dirs = Sub.directionsOf(r.trains)
+  assert.equal(dirs.length, 2)
+  assert.match(dirs[0].label, /4호선 상행 · 다음역 방면/)
+  assert.equal(Sub.trainsFor(r.trains, { subwayId: '1004', updn: '하행' }).length, 1)
+})
+
+test('지하철: 서울 밖 역·키 오류', () => {
+  const a = Sub.parseArrivals({ status: 500, code: 'INFO-200', message: '해당하는 데이터가 없습니다.' }, NOW)
+  assert.equal(a.ok, false)
+  assert.ok(a.notCovered)
+  assert.match(Sub.parseArrivals({ errorMessage: { code: 'INFO-100', message: '인증키' } }, NOW).error, /인증키/)
+  assert.equal(Sub.stationQueryName('사당역'), '사당')
+  assert.equal(Sub.stationQueryName('서울역'), '서울')
+  assert.match(Sub.arrivalUrl('k', '사당역'), /realtimeStationArrival\/0\/30\/%EC%82%AC%EB%8B%B9$/)
+})
+
 // ── 버스 ──
 test('서울 버스 도착 메시지 해석', () => {
   assert.deepEqual(B.parseArrMsg('2분후[2번째 전]'), { sec: 120, stopsAway: 2, status: 'run' })
@@ -76,7 +151,7 @@ test('경기 버스: 도착·정류장·노선', () => {
   assert.equal(st[0].id, '123')
   assert.equal(st[0].no, '12345')
   assert.equal(B.parseGgStations({ response: { msgHeader: { resultCode: 4 } } }).length, 0)
-  assert.equal(B.parseGgRoutes({ response: { msgBody: { busRouteList: [{ routeName: 11, routeDestName: '범계' }] } } })[0].route, '11')
+  assert.equal(B.parseGgRoutes({ response: { msgBody: { busRouteList: [{ routeName: 11, routeDestName: '종점' }] } } })[0].route, '11')
   assert.equal(B.routesFor(r, { routes: ['3'] }).length, 1)
   assert.equal(B.routesFor(r, { routes: [] }).length, 2)
   assert.match(B.ggArrivalUrl('a+b', 7), /serviceKey=a%2Bb&stationId=7&format=json/)

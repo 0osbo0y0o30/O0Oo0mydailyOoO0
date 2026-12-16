@@ -1,186 +1,251 @@
-// 앱 화면 (Scriptable 앱에서 My Daily 를 눌렀을 때) — 집 앞 버스 알림 설정
-// Scriptable 전역 사용: UITable, Alert, Safari
+// 앱 화면 (Scriptable 앱에서 My Daily 를 눌렀을 때) — 경로 비교·내 경로 지정·설정
+// Scriptable 전역 사용: UITable, Alert, Safari, Location, Pasteboard
 
 const K = require('./kit')
 const Sec = require('../secrets')
 const F = require('../fetch')
-const { MAX_STOPS, cleanStop } = require('../config')
+const R = require('../route')
 const { updateStatusText } = require('../status')
+const { formatTime } = require('../time')
 
 const DOCS = 'https://github.com/0osbo0y0o30/O0Oo0mydailyOoO0/blob/main/docs/'
+const PLACE_LABEL = { home: '집', work: '회사' }
+const KEY_ORDER = ['kakao', 'seoulSubway', 'dataGoKr']
 
-function stopLabel (s) {
-  return `${s.name}${s.no ? ' (' + s.no + ')' : ''}`
-}
-function stopNote (s) {
-  return `${s.provider === 'seoul' ? '서울' : '경기'} · 걸어서 ${s.walkMin}분 · ${s.routes.length ? '노선 ' + s.routes.join(', ') : '모든 노선'}`
-}
+const hm = ms => formatTime(new Date(ms))
+const routeTitle = r => `${r.summary} · ${r.totalMin}분 · 환승 ${r.transfers}회`
 
-/** 노선 여러 개 고르기. 취소하면 null, 빈 배열이면 "모든 노선" */
-async function pickRoutes (env, stop, current) {
-  let list
-  try {
-    list = await F.busRoutesAt(env.store, stop)
-  } catch (e) {
-    await K.notice('노선을 불러오지 못했어요', Sec.safeMessage(e) + '\n\n모든 노선을 알림에 넣을게요. 나중에 다시 고를 수 있어요.')
-    return current || []
-  }
-  const seen = new Set()
-  list = list.filter(r => !seen.has(r.route) && seen.add(r.route))
-  if (!list.length) return current || []
-  const chosen = new Set(current || [])
+// ── 장소 ──
+
+async function savePlacePoint (env, which, p) {
+  const label = PLACE_LABEL[which]
+  const lat = Math.round(p.lat * 1e5) / 1e5
+  const lon = Math.round(p.lon * 1e5) / 1e5
+  const where = await F.describePoint(lat, lon)
   for (;;) {
-    const opts = list.map(r => (chosen.has(r.route) ? '[선택] ' : '') + r.route + (r.dest ? ' → ' + r.dest : ''))
-    opts.unshift(chosen.size ? `완료 (${chosen.size}개)` : '완료 (모든 노선)')
-    const i = await K.choose('탈 노선 고르기', opts, '누를 때마다 선택/해제돼요. 다 고르면 "완료"')
-    if (i === -1) return null
-    if (i === 0) return [...chosen]
-    const r = list[i - 1].route
-    if (chosen.has(r)) chosen.delete(r)
-    else chosen.add(r)
+    const i = await K.choose(label + ' 위치 확인', ['이 위치로 저장', '지도에서 확인하기'],
+      (p.name ? p.name + '\n' : '') + (where || '주소 확인 불가') + '\n(좌표는 이 아이폰에만 저장돼요)')
+    if (i < 0) return false
+    if (i === 1) { Safari.open('https://map.kakao.com/link/map/' + encodeURIComponent(p.name || label) + ',' + lat + ',' + lon); continue }
+    break
   }
-}
-
-async function askWalk (current) {
-  const v = await K.ask('정류장까지 걷는 시간(분)', '이 시간보다 먼저 오는 버스는 "못 탐"으로 보고, 탈 수 있는 첫 차 기준으로 출발 시각을 알려 드려요.', String(current == null ? 5 : current), '5')
-  if (v == null) return null
-  const n = Math.round(Number(String(v).replace(/[^\d.]/g, '')))
-  if (!Number.isFinite(n) || n < 0 || n > 60) { await K.notice('0~60 사이 숫자로 넣어 주세요'); return null }
-  return n
-}
-
-async function addStop (env) {
-  if (!Sec.has('dataGoKr')) { await K.notice('키가 먼저 필요해요', '"공공데이터포털 인증키"를 먼저 넣어 주세요.'); return }
-  const settings = env.settings()
-  if (settings.stops.length >= MAX_STOPS) { await K.notice(`정류장은 ${MAX_STOPS}곳까지예요`); return }
-  const name = await K.ask('정류장 이름 검색', '정류장 이름 일부를 넣어 주세요. 집 근처에서 검색하면 가까운 순으로 보여요.', '', '정류장 이름')
-  if (!name || !name.trim()) return
-  const near = await F.currentLocation(5)
-  let r
-  try {
-    r = await F.searchBusStops(env.store, name.trim(), near)
-  } catch (e) {
-    await K.notice('검색하지 못했어요', Sec.safeMessage(e)); return
-  }
-  if (!r.stops.length) {
-    await K.notice('검색 결과가 없어요', (r.errors.join('\n') || '이름을 바꿔 다시 검색해 보세요.'))
-    return
-  }
-  const opts = r.stops.map(s => `${s.name}${s.no ? ' (' + s.no + ')' : ''} · ${s.region}${s.distance != null ? ' · ' + (s.distance < 1000 ? Math.round(s.distance) + 'm' : (s.distance / 1000).toFixed(1) + 'km') : ''}`)
-  const i = await K.choose('정류장 고르기', opts, '같은 이름이 여러 개면 정류장 번호·거리로 구분하세요. (길 건너편은 번호가 달라요)' + (r.errors.length ? '\n' + r.errors.join('\n') : ''))
-  if (i < 0) return
-  const picked = r.stops[i]
-  const stop = { kind: 'bus', provider: picked.provider, id: picked.id, no: picked.no, name: picked.name, region: picked.region, routes: [], walkMin: 5 }
-  const routes = await pickRoutes(env, stop, [])
-  if (routes == null) return
-  stop.routes = routes
-  const walk = await askWalk(5)
-  if (walk != null) stop.walkMin = walk
+  const name = await K.ask(label + ' 이름', '화면에 보일 짧은 이름', p.name || label)
+  if (name == null) return false
   const s = env.settings()
-  const clean = cleanStop(stop)
-  if (!clean) { await K.notice('저장하지 못했어요'); return }
-  s.stops = [...s.stops, clean].slice(0, MAX_STOPS)
+  s.places[which] = { name: name.trim().slice(0, 30) || label, lat, lon }
   env.saveSettings(s)
+  return true
 }
 
-async function editStop (env, idx) {
+async function savePlaceFromText (env, which, text) {
+  const p = await F.resolvePlaceText(text)
+  if (!p) {
+    await K.notice('좌표를 찾지 못했어요',
+      '이 링크에는 위치 좌표가 없어요.\n\nApple 지도에서 장소 → 공유 → "복사"로 받은 링크가 가장 잘 돼요. 카카오 키를 넣었다면 "이름으로 검색"을 써 보세요.')
+    return false
+  }
+  return savePlacePoint(env, which, p)
+}
+
+async function editPlace (env, which) {
+  const label = PLACE_LABEL[which]
   const s = env.settings()
-  const stop = s.stops[idx]
-  if (!stop) return
-  const opts = ['걷는 시간 바꾸기', '노선 다시 고르기']
-  if (idx > 0) opts.push('맨 위로')
-  opts.push('삭제')
-  const i = await K.choose(stopLabel(stop), opts, stopNote(stop))
+  const cur = s.places[which]
+  const opts = ['지도 앱 링크 붙여넣기', '지금 있는 곳으로 지정']
+  if (Sec.has('kakao')) opts.push('이름으로 검색 (카카오)')
+  if (cur) opts.push('지우기')
+  const i = await K.choose(label + ' 위치', opts, '지도 앱에 저장해 둔 ' + label + ' → 공유 → 복사 한 뒤 "링크 붙여넣기"를 고르세요.')
   if (i < 0) return
   const op = opts[i]
-  if (op === '걷는 시간 바꾸기') {
-    const w = await askWalk(stop.walkMin)
-    if (w == null) return
-    stop.walkMin = w
-  } else if (op === '노선 다시 고르기') {
-    const r = await pickRoutes(env, stop, stop.routes)
-    if (r == null) return
-    stop.routes = r
-  } else if (op === '맨 위로') {
-    s.stops.splice(idx, 1)
-    s.stops.unshift(stop)
-  } else {
-    if (!await K.confirm('정류장 삭제', stopLabel(stop), '삭제', true)) return
-    s.stops.splice(idx, 1)
+  if (op === '지도 앱 링크 붙여넣기') {
+    let clip = ''
+    try { clip = Pasteboard.pasteString() || '' } catch (e) { /* 클립보드 없음 */ }
+    const text = await K.ask(label + ' 링크', '복사한 지도 링크를 붙여넣으세요 (좌표 "37.5, 127.0" 도 돼요)', /https?:|\d+\.\d+/.test(clip) ? clip : '', '링크 또는 좌표')
+    if (text) await savePlaceFromText(env, which, text)
+  } else if (op === '지금 있는 곳으로 지정') {
+    let loc
+    try {
+      Location.setAccuracyToBest()
+      loc = await Location.current()
+    } catch (e) {
+      await K.notice('위치를 가져오지 못했어요', '설정 앱 → 개인정보 보호 및 보안 → 위치 서비스 → Scriptable 에서 위치 접근을 허용해 주세요.')
+      return
+    }
+    await savePlacePoint(env, which, { lat: loc.latitude, lon: loc.longitude })
+  } else if (op === '이름으로 검색 (카카오)') {
+    const q = await K.ask(label + ' 검색', '장소·건물·주소 이름', '', '검색어')
+    if (!q || !q.trim()) return
+    const near = which === 'work' ? s.places.home : s.places.work
+    let list
+    try { list = await F.searchPlaces(env.store, q.trim(), near) } catch (e) { await K.notice('검색 실패', Sec.safeMessage(e)); return }
+    if (!list.length) { await K.notice('검색 결과 없음', '다른 이름으로 검색해 보세요'); return }
+    const j = await K.choose(label + ' 고르기', list.map(p => `${p.name} · ${p.address}`))
+    if (j >= 0) await savePlacePoint(env, which, list[j])
+  } else if (await K.confirm(label + ' 위치 지우기', '저장된 위치를 지울까요?', '지우기', true)) {
+    s.places[which] = null
+    env.saveSettings(s)
   }
-  env.saveSettings(s)
 }
 
-async function keyMenu (env) {
-  const has = Sec.has('dataGoKr')
+// ── 키 ──
+
+async function keyMenu (env, name) {
+  const info = Sec.KEYS[name]
+  const has = Sec.has(name)
   const opts = [has ? '키 바꾸기' : '키 넣기']
   if (has) opts.push('연결 테스트', '키 삭제')
   opts.push('키 받는 방법 (안내 문서)')
-  const i = await K.choose('공공데이터포털 인증키', opts, has ? '저장됨 (값은 보여 주지 않아요)' : '아직 없어요')
+  const i = await K.choose(info.label, opts, (has ? '저장됨 (값은 보여 주지 않아요)' : '아직 없어요') + '\n쓰는 곳: ' + info.use)
   if (i < 0) return
   const op = opts[i]
   if (op === '키 넣기' || op === '키 바꾸기') {
     const a = new Alert()
-    a.title = '공공데이터포털 인증키'
-    a.message = '"일반 인증키(Decoding)"를 복사해 붙여넣어 주세요. 이 아이폰의 Keychain 에만 저장돼요.'
-    a.addSecureTextField('인증키', '')
+    a.title = info.label
+    a.message = '복사한 키를 붙여넣어 주세요. 이 아이폰의 Keychain 에만 저장돼요.'
+    a.addSecureTextField('키', '')
     a.addAction('저장')
     a.addCancelAction('취소')
     if ((await a.presentAlert()) === -1) return
     try {
-      const warn = Sec.set('dataGoKr', a.textFieldValue(0))
+      const warn = Sec.set(name, a.textFieldValue(0))
       await K.notice('저장했어요', (warn ? warn + '\n\n' : '') + '"연결 테스트"로 확인해 보세요.')
     } catch (e) {
       await K.notice('저장하지 못했어요', Sec.safeMessage(e))
     }
   } else if (op === '연결 테스트') {
-    const r = await F.testKey(env.store)
+    const r = await F.testKey(env.store, name)
     const fail = r.filter(x => !x.ok).length
-    await K.notice(fail ? `${fail}개 실패` : '모두 성공', r.map(x => `${x.ok ? '성공' : '실패'} · ${x.label}: ${x.message}`).join('\n') + (fail ? '\n\n방금 활용신청했다면 1~2시간 뒤 다시 해 보세요.' : ''))
+    await K.notice(fail ? `${fail}개 실패` : '모두 성공', r.map(x => `${x.ok ? '성공' : '실패'} · ${x.label}: ${x.message}`).join('\n') + (fail ? '\n\n방금 신청했다면 1시간쯤 뒤 다시 해 보세요.' : ''))
   } else if (op === '키 삭제') {
-    if (await K.confirm('키 삭제', '알림이 "조회 불가"로 바뀌어요.', '삭제', true)) Sec.remove('dataGoKr')
+    if (await K.confirm('키 삭제', info.label, '삭제', true)) Sec.remove(name)
   } else {
     Safari.open(DOCS + 'setup-02-api-keys.md')
   }
 }
 
+// ── 경로 ──
+
+/** 카카오 경로 하나를 이 방향의 "내 경로"로 저장 */
+async function pin (env, dir, route) {
+  if (!Sec.has('dataGoKr') && route.legs.some(l => l.type === 'BUS')) {
+    if (!await K.confirm('버스 실시간 없이 저장할까요?', '공공데이터포털 키가 없어 버스 정류장을 찾을 수 없어요. 키를 넣은 뒤 다시 지정하면 버스 실시간이 나와요.', '그래도 저장')) return false
+  }
+  const { pinned, unresolved } = await F.pinRoute(env.store, route)
+  if (!pinned) { await K.notice('저장하지 못했어요'); return false }
+  // 자동으로 못 찾은 버스 정류장은 직접 고르기
+  for (const i of unresolved) {
+    const leg = route.legs[i]
+    let r
+    try { r = await F.searchBusStops(env.store, leg.stops[0].replace(/\.\S*$/, ''), leg.start) } catch (e) { r = { stops: [], errors: [Sec.safeMessage(e)] } }
+    if (!r.stops.length) continue
+    const opts = r.stops.map(s => `${s.name}${s.no ? ' (' + s.no + ')' : ''} · ${s.region}${s.distance != null ? ' · ' + Math.round(s.distance) + 'm' : ''}`)
+    const j = await K.choose(`"${leg.stops[0]}" 정류장 고르기`, opts, `버스 ${leg.vehicles.map(v => v.name).join('·')} 타는 정류장을 골라 주세요. 길 건너편은 번호가 달라요.`)
+    if (j >= 0) { const s = r.stops[j]; pinned.legs[i].stop = { provider: s.provider, id: s.id, name: s.name, no: s.no } }
+  }
+  const s = env.settings()
+  s.routes[dir] = R.cleanPinned(pinned)
+  env.saveSettings(s)
+  const miss = pinned.legs.filter(l => l.type === 'BUS' && !l.stop).length
+  await K.notice(`${R.DIR_LABEL[dir]} 내 경로로 저장했어요`, pinned.summary + (miss ? `\n\n버스 정류장 ${miss}곳을 못 찾아 그 구간은 "추정"으로 나와요.` : ''))
+  return true
+}
+
+async function choiceMenu (env, state, ch) {
+  const isMine = ch.labels.includes('내 경로')
+  const opts = []
+  if (!isMine) opts.push('이 경로를 내 경로로 지정')
+  if (state.result && state.result.landingURL) opts.push('카카오맵에서 열기')
+  if (!opts.length) return false
+  const i = await K.choose(ch.labels.join(' · '), opts, routeTitle(ch.route))
+  if (i < 0) return false
+  if (opts[i] === '카카오맵에서 열기') { Safari.open(state.result.landingURL); return false }
+  return pin(env, state.dir, ch.route)
+}
+
+async function pickFromAll (env, state) {
+  const all = (state.result && state.result.all) || []
+  if (!all.length) { await K.notice('먼저 경로를 조회해 주세요'); return false }
+  const i = await K.choose(`${R.DIR_LABEL[state.dir]} 경로 ${all.length}개`, all.map(routeTitle), '내가 실제로 타는 환승 경로를 고르세요. 버스 번호가 여러 개인 구간은 그중 아무거나 타는 것으로 봐요.')
+  if (i < 0) return false
+  return pin(env, state.dir, all[i])
+}
+
+function renderResult (table, env, state, reload) {
+  const res = state.result
+  if (state.loading) { K.line(table, '경로 조회 중…', { small: true }); return }
+  if (!res) return
+  if (!res.ok) { K.line(table, '경로 조회 불가 (' + res.error + ')', { tone: 'danger', height: 56 }); return }
+  if (res.mineMissing) K.line(table, '이번 조회에서 내 경로를 못 찾았어요 (카카오 경로 목록에 없음)', { tone: 'caution', small: true, height: 50 })
+  for (const ch of res.list) {
+    const p = ch.plan
+    K.line(table, `${ch.labels.join(' · ')}  ${ch.route.summary}`, {
+      bold: true,
+      sub: p ? R.headline(p, res.fetchedAt) : `카카오 예상 ${ch.route.totalMin}분`,
+      height: 60,
+      onSelect: async () => { if (await choiceMenu(env, state, ch)) await reload(true) }
+    })
+    if (p) for (const l of p.legs) K.line(table, R.legLine(l) + (l.kind !== 'realtime' && l.note ? ` (${l.note})` : ''), { small: true, height: 34 })
+  }
+  K.line(table, `${hm(res.fetchedAt)} 조회 · 실시간: 버스·지하철 도착 정보 / 추정: 카카오 소요시간 기준`, { small: true, height: 50 })
+}
+
 function render (env, table, state) {
   table.removeAllRows()
   const s = env.settings()
-  const hasKey = Sec.has('dataGoKr')
-  const reload = () => render(env, table, state)
-  const run = fn => async () => { await fn(); reload() }
+  const reload = async (refetch) => { if (refetch) await load(env, table, state); else render(env, table, state) }
+  const run = fn => async () => { await fn(); render(env, table, state) }
+  const dirLabel = R.DIR_LABEL[state.dir]
+  const pinned = s.routes[state.dir]
 
-  K.header(table, '집 앞 버스 알림', '출근 전 아이폰 알림으로 버스 도착을 알려 드려요')
-  K.action(table, '지금 알림 보내기', run(async () => {
-    const r = await env.sendNow()
-    state.last = r
-  }), { sub: '설정이 잘 됐는지 바로 확인해 보세요' })
-  if (state.last) K.line(table, state.last.body, { small: true, height: Math.min(220, 30 + state.last.body.split('\n').length * 18) })
-
-  K.space(table)
-  K.header(table, `정류장 (${s.stops.length}/${MAX_STOPS})`)
-  if (!s.stops.length) K.line(table, '아직 없어요. 아래에서 집 앞 정류장을 추가해 주세요.', { small: true })
-  s.stops.forEach((st, i) => K.line(table, stopLabel(st), { sub: stopNote(st), height: 56, onSelect: run(() => editStop(env, i)) }))
-  if (s.stops.length < MAX_STOPS) K.action(table, '+ 정류장 추가', run(() => addStop(env)))
+  K.header(table, 'My Daily', '출퇴근 경로 · 버스·지하철 실시간')
+  K.kv(table, '방향', state.dir === 'toWork' ? '출근 (집 → 회사)' : '퇴근 (회사 → 집)', {
+    note: '누르면 바꾸기',
+    onSelect: async () => { state.dir = state.dir === 'toWork' ? 'toHome' : 'toWork'; state.result = null; await load(env, table, state) }
+  })
+  K.action(table, '경로 새로 조회', () => load(env, table, state))
+  renderResult(table, env, state, reload)
 
   K.space(table)
-  K.header(table, '설정')
-  K.kv(table, '공공데이터포털 인증키', hasKey ? '저장됨' : '없음', { tone: hasKey ? 'ok' : 'danger', note: '누르면 넣기·테스트·삭제', onSelect: run(() => keyMenu(env)) })
+  K.header(table, `${dirLabel} 내 경로`)
+  K.kv(table, '내 경로', pinned ? pinned.summary : '미지정', {
+    tone: pinned ? 'ink' : 'sub',
+    note: pinned ? '알림·위젯에 이 경로가 나와요. 누르면 해제' : '위 경로를 누르거나 아래에서 골라 지정',
+    onSelect: run(async () => {
+      if (!pinned) return
+      if (await K.confirm('내 경로 해제', pinned.summary, '해제', true)) { const n = env.settings(); n.routes[state.dir] = null; env.saveSettings(n) }
+    })
+  })
+  K.action(table, '전체 경로에서 내 경로 고르기', async () => { if (await pickFromAll(env, state)) await load(env, table, state) })
+  K.action(table, `지금 ${dirLabel} 알림 보내기`, run(async () => { state.last = await env.sendNow(state.dir) }), { sub: '알림이 잘 오는지 확인' })
+  if (state.last) K.line(table, state.last.title + '\n' + state.last.body, { small: true, height: Math.min(260, 36 + state.last.body.split('\n').length * 18) })
+
+  K.space(table)
+  K.header(table, '장소')
+  for (const w of ['home', 'work']) {
+    K.kv(table, PLACE_LABEL[w], s.places[w] ? s.places[w].name : '미지정', { tone: s.places[w] ? 'ink' : 'danger', onSelect: run(() => editPlace(env, w)) })
+  }
+
+  K.space(table)
+  K.header(table, 'API 키')
+  for (const n of KEY_ORDER) {
+    const has = Sec.has(n)
+    K.kv(table, Sec.KEYS[n].label, has ? '저장됨' : '없음', { tone: has ? 'ok' : 'danger', note: Sec.KEYS[n].use, onSelect: run(() => keyMenu(env, n)) })
+  }
+
+  K.space(table)
+  K.header(table, '알림')
   K.kv(table, '주말·공휴일엔 알림 안 보냄', s.skipHolidays ? '켜짐' : '꺼짐', {
     note: '자동 실행일 때만. "지금 알림 보내기"는 항상 보내요',
     onSelect: run(async () => { const n = env.settings(); n.skipHolidays = !n.skipHolidays; env.saveSettings(n) })
   })
-  K.action(table, '출근 시간 자동 알림 만들기 (단축어 안내)', () => Safari.open(DOCS + 'setup-03-shortcuts.md'))
+  K.action(table, '출퇴근 시간 자동 알림 만들기 (단축어 안내)', () => Safari.open(DOCS + 'setup-03-shortcuts.md'))
 
-  const legacyKeys = Sec.legacyIds().length
-  if (env.store.hasLegacy() || legacyKeys) {
+  if (env.store.hasLegacy()) {
     K.space(table)
-    K.action(table, '예전 버전 데이터·키 지우기', run(async () => {
-      if (!await K.confirm('예전 데이터 지우기', '예전 위젯이 쓰던 출퇴근 기록·날씨 임시 저장과 카카오·지하철 키를 지워요. 지금 기능에는 영향이 없어요.', '지우기', true)) return
+    K.action(table, '예전 버전 데이터 지우기', run(async () => {
+      if (!await K.confirm('예전 데이터 지우기', '예전 위젯이 쓰던 출퇴근 기록·날씨·공지 임시 저장을 지워요. 지금 기능에는 영향이 없어요.', '지우기', true)) return
       env.store.removeLegacy()
-      Sec.removeLegacy()
-    }), { destructive: true, sub: '이제 쓰지 않는 기록·키가 남아 있어요' })
+    }), { destructive: true, sub: '이제 쓰지 않는 기록이 남아 있어요' })
   }
 
   K.space(table)
@@ -191,15 +256,34 @@ function render (env, table, state) {
   K.kv(table, '업데이트', st.text, { tone: st.level === 'warn' ? 'caution' : st.level === 'ok' ? 'ok' : 'sub' })
   K.kv(table, '로더', (ctx.loader && ctx.loader.version) || '–', { note: ctx.usedFallback ? '받아 둔 버전으로 실행 중' : null })
   K.kv(table, '오늘 호출 수', env.usage())
-  K.line(table, '데이터: 서울시·경기도 버스 실시간 도착 정보 (공공데이터포털). 못 받으면 "조회 불가"로 알려 드려요.', { small: true, height: 56 })
   table.reload()
 }
 
-async function runApp (env) {
-  const table = new UITable()
-  table.showSeparators = true
-  render(env, table, { last: null })
-  await table.present(false)
+async function load (env, table, state) {
+  const s = env.settings()
+  if (!s.places.home || !s.places.work || !Sec.has('kakao')) {
+    state.result = { ok: false, error: !Sec.has('kakao') ? '카카오 키를 먼저 넣어 주세요' : '집·회사 위치를 먼저 지정해 주세요', list: [] }
+    render(env, table, state)
+    return
+  }
+  state.loading = true
+  render(env, table, state)
+  try {
+    state.result = await F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all' })
+  } finally {
+    state.loading = false
+  }
+  render(env, table, state)
 }
 
-module.exports = { runApp, render, pickRoutes }
+async function runApp (env, dir) {
+  const table = new UITable()
+  table.showSeparators = true
+  const state = { dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false }
+  render(env, table, state)
+  const shown = table.present(false)
+  await load(env, table, state)
+  await shown
+}
+
+module.exports = { runApp, render, savePlaceFromText }

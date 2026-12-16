@@ -3,12 +3,18 @@
 
 // 공식 한도보다 낮게 잡는다 (docs/verification.md)
 const LIMITS = {
+  kakaoRoute: 800, // 카카오 대중교통 경로: 일 1,000건
+  kakaoSearch: 3000, // 카카오 키워드 검색: 일 100,000건
+  subway: 800, // 서울 실시간 지하철: 일 1,000건
   seoulBus: 800, // 서울 정류소정보조회(개발계정): 일 1,000건
   ggBus: 800, // 경기 버스도착·정류소(개발계정): 일 1,000건 기준으로 보수적으로
   holiday: 50 // 특일정보
 }
 
 const NAMES = {
+  kakaoRoute: '카카오 경로',
+  kakaoSearch: '카카오 장소 검색',
+  subway: '서울 지하철 실시간',
   seoulBus: '서울 버스',
   ggBus: '경기 버스',
   holiday: '공휴일'
