@@ -131,7 +131,7 @@ function makeEnv ({ web, family, oldScriptable, mode, inApp, libDir, shortcutPar
   }
   // 카드 화면(WebView) 흉내: web 에 준 동작을 차례로 "누르고", 다 누르면 화면을 닫는다
   class WebView {
-    constructor () { this.pages = []; out.web = this }
+    constructor () { this.pages = out.web ? out.web.pages : []; out.web = this }
     async loadHTML (h) { this.pages.push(h) }
     present () { return new Promise(resolve => { this.close = resolve }) }
     async evaluateJavaScript (js, cb) {
@@ -519,7 +519,7 @@ test('위젯: 묶은 정류장(번호가 나뉜 곳)도 같이 조회해 먼저 
 
 test('앱 카드 화면(HTML): 경로 카드·날씨 카드, 방향 바꾸기, 설정', async () => {
   const dir = withSettings({ places: PLACES, routes: { toWork: MINE } })
-  const e = makeEnv({ web: ['dir:toHome', 'settings'], mode: 'app', libDir: dir, query: { dir: 'toWork' } })
+  const e = makeEnv({ web: ['choice:0', 'sheet:-1', 'dir:toHome', 'settings', 'sheet:0'], mode: 'app', libDir: dir, query: { dir: 'toWork' } })
   await e.run()
   const pages = e.out.web.pages
   const first = pages.find(h => h.includes('class="pill mine"'))
@@ -535,7 +535,13 @@ test('앱 카드 화면(HTML): 경로 카드·날씨 카드, 방향 바꾸기, �
   const last = pages[pages.length - 1]
   assert.match(last, /data-a="dir:toHome" class="on">퇴근/)
   assert.match(last, /회사 → 집/)
-  // 설정을 누르면 목록 방식 설정이 뜬다 (경로 구획 없이)
+  // 경로 카드 메뉴는 화면 안 시트로 (iOS 알림창 아님), 취소하면 시트가 사라진다
+  const menu = pages.find(h => h.includes('class="dim"'))
+  assert.match(menu, /data-a="sheet:0">이 경로를 내 경로로 지정|data-a="sheet:0">카카오맵에서 열기/)
+  assert.match(menu, /data-a="sheet:-1">취소/)
+  assert.equal(e.out.alerts.length, 0)
+  // 설정: 안내 시트 → 카드 화면을 닫으면 목록 방식 설정이 뜬다 (경로 구획 없이)
+  assert.ok(pages.some(h => h.includes('왼쪽 위 닫기(Close)')))
   const t = tableText(e.out.table)
   assert.match(t, /^설정$/m)
   assert.match(t, /앱을 열면\n[^\n]*\n카드 화면/)
