@@ -85,6 +85,14 @@ function parseRoute (j) {
   return { ok: routes.length > 0, error: routes.length ? null : STATUS_TEXT.NO_RESULTS, landingURL: (j.properties && j.properties.landingURL) || null, routes }
 }
 
+/**
+ * 응답 글자에서 경로 좌표 목록을 첫 점만 남기고 줄인다 (JSON.parse 전에).
+ * "points":[[x,y],[x,y],...] → "points":[[x,y]]
+ */
+function slimRouteText (text) {
+  return String(text).replace(/("points"\s*:\s*\[\s*\[[^\]]*\])(?:\s*,\s*\[[^\]]*\])*/g, '$1')
+}
+
 function startPoint (path) {
   const p = path && Array.isArray(path.points) && path.points[0]
   if (!p || !Number.isFinite(Number(p[0])) || !Number.isFinite(Number(p[1]))) return null
@@ -99,4 +107,4 @@ function legName (leg) {
   return names.slice(0, 2).join('·') + (names.length > 2 ? ' 외' : '')
 }
 
-module.exports = { authHeader, searchUrl, parseSearch, routeUrl, parseRoute, legName, STATUS_TEXT }
+module.exports = { slimRouteText, authHeader, searchUrl, parseSearch, routeUrl, parseRoute, legName, STATUS_TEXT }

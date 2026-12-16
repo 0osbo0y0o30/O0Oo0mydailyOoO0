@@ -1,4 +1,4 @@
-// My Daily 0.4.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.4.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -84,7 +84,7 @@ function withTimeout (promise, seconds, message) {
 }
 
 /** 요청 하나 → JSON. 오류는 키가 지워진 한국어 문구 */
-async function http (url, { headers, timeoutS = 10 } = {}) {
+async function http (url, { headers, timeoutS = 10, prepare } = {}) {
   const req = new Request(url)
   req.timeoutInterval = timeoutS
   if (headers) req.headers = headers
@@ -95,6 +95,7 @@ async function http (url, { headers, timeoutS = 10 } = {}) {
     throw new Error(Sec.safeMessage(e).replace(/^Error:\s*/, '') || '네트워크 오류')
   }
   const status = req.response && req.response.statusCode
+  if (prepare && typeof text === 'string') text = prepare(text)
   let json = null
   try { json = JSON.parse(text) } catch (e) { /* XML 오류 응답 등 */ }
   if (json && Number(json.code) === -10) throw new Error('카카오 무료 사용량을 다 썼어요 (내일 다시 가능)')
@@ -266,7 +267,8 @@ function createSession (store, timeoutS = 12) {
   async function routes (from, to) {
     if (!keys.kakao) throw new Error('카카오 키 없음')
     guard.take('kakaoRoute')
-    const r = K.parseRoute(await http(K.routeUrl(from, to), { headers: K.authHeader(keys.kakao), timeoutS }))
+    // 경로 좌표(수천 개)는 첫 점만 남기고 버린다 → 메모리 절약 (단축어·위젯 실행은 메모리가 작음)
+    const r = K.parseRoute(await http(K.routeUrl(from, to), { headers: K.authHeader(keys.kakao), timeoutS, prepare: K.slimRouteText }))
     if (!r.ok) throw new Error(r.error)
     return r
   }
@@ -581,11 +583,15 @@ const R = require('./route')
 const Q = require('./transit/quota')
 const { skipReasonOf } = require('./holidays')
 const { seoulDateKey } = require('./time')
+const Sec = require('./secrets')
+
+// 단축어 실행은 시간·메모리 제한이 있으므로 요청마다 짧게 (카카오 1번 + 실시간 동시 → 약 15초 안)
+const SHORTCUT_TIMEOUT_S = 7
 
 /** 경로 조회 → 알림. 방향마다 같은 identifier 라 새 알림이 이전 알림을 바꿔 쓴다 */
-async function sendRouteAlert (store, dir) {
+async function sendRouteAlert (store, dir, timeoutS = 12) {
   const settings = store.loadSettings()
-  const res = await F.evaluate({ store, settings, dir, detail: 'main' })
+  const res = await F.evaluate({ store, settings, dir, detail: 'main', timeoutS })
   const msg = R.buildMessage({
     dir,
     nowMs: res.fetchedAt,
@@ -594,16 +600,20 @@ async function sendRouteAlert (store, dir) {
     others: res.list.slice(1),
     mineMissing: res.mineMissing
   })
+  await notify(dir, msg.title, msg.body)
+  return msg
+}
+
+async function notify (dir, title, body) {
   const id = 'mydaily.route.' + dir
   const n = new Notification()
   n.identifier = id
   n.threadIdentifier = id
-  n.title = msg.title
-  n.body = msg.body
+  n.title = title
+  n.body = body
   const base = URLScheme.forRunningScript()
   n.openURL = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + dir
   await n.schedule()
-  return msg
 }
 
 async function widgetView (store, dir) {
@@ -651,6 +661,8 @@ async function run (ctx) {
   }
 
   if (config.runsInApp) {
+    // 공휴일 목록은 앱에서만 갱신 (단축어 실행은 가볍게)
+    F.loadHolidays({ store, now: new Date(), allowFetch: true }).catch(() => null)
     await runApp({
       ...env,
       sendNow: d => sendRouteAlert(store, d),
@@ -659,18 +671,25 @@ async function run (ctx) {
     return
   }
 
-  // 단축어·자동화·Siri
-  const now = new Date()
-  if (store.loadSettings().skipHolidays && !input.force) {
-    const extra = await F.loadHolidays({ store, now, allowFetch: true }).catch(() => null)
-    const why = skipReasonOf(seoulDateKey(now), extra)
-    if (why) {
-      Script.setShortcutOutput(`오늘은 쉬는 날(${why})이라 알림을 보내지 않았어요`)
-      return
+  // 단축어·자동화·Siri — 화면(알림창 등)을 절대 띄우지 않고, 짧게 끝내고, 오류도 알림으로
+  try {
+    const now = new Date()
+    if (store.loadSettings().skipHolidays && !input.force) {
+      // 네트워크 없이: 앱에서 받아 둔 공휴일 목록 또는 기본 목록
+      const extra = await F.loadHolidays({ store, now, allowFetch: false }).catch(() => null)
+      const why = skipReasonOf(seoulDateKey(now), extra)
+      if (why) {
+        Script.setShortcutOutput(`오늘은 쉬는 날(${why})이라 알림을 보내지 않았어요`)
+        return
+      }
     }
+    const msg = await sendRouteAlert(store, dir, SHORTCUT_TIMEOUT_S)
+    Script.setShortcutOutput(msg.title + '\n' + msg.body)
+  } catch (e) {
+    const m = 'My Daily 실행 오류 (' + Sec.safeMessage(e).replace(/^Error:\s*/, '') + ')'
+    try { await notify(dir, R.DIR_LABEL[dir] + ' 경로', m) } catch (e2) { /* 알림도 실패 */ }
+    Script.setShortcutOutput(m)
   }
-  const msg = await sendRouteAlert(store, dir)
-  Script.setShortcutOutput(msg.title + '\n' + msg.body)
 }
 
 module.exports = { run, sendRouteAlert, widgetView }
@@ -888,6 +907,20 @@ function subwayTimes (trains, step, nowMs) {
 }
 
 /**
+ * 실시간으로 보이는 차들의 간격으로 t 이후 첫 차를 추정. 2대 이상, 간격 2~30분일 때만.
+ * 막차가 보이면 추정하지 않는다.
+ */
+function projectByHeadway (times, t) {
+  if (!times || times.length < 2 || times.some(x => x.last)) return null
+  const a = times[times.length - 2].at
+  const b = times[times.length - 1].at
+  const gap = b - a
+  if (gap < 2 * 60000 || gap > 30 * 60000) return null
+  const k = Math.ceil((t - b) / gap)
+  return b + Math.max(1, k) * gap
+}
+
+/**
  * 지금 출발 기준 시간표 만들기.
  * @param {object} route 카카오 경로
  * @param {Array} rt 구간(탑승 구간)별 실시간 { ok, times:[{at,last}], error }
@@ -913,7 +946,13 @@ function timeline (route, rt, nowMs) {
     let last = false
     if (r && r.ok) {
       const nx = r.times.find(x => x.at >= t - 30000)
-      if (nx) { board = Math.max(t, nx.at); kind = 'realtime'; last = nx.last } else note = '다음 차 정보 없음'
+      if (nx) {
+        board = Math.max(t, nx.at); kind = 'realtime'; last = nx.last
+      } else {
+        // 실시간 목록(보통 다음 2대)보다 늦게 도착 → 배차 간격으로 이어서 추정
+        const g = projectByHeadway(r.times, t)
+        if (g) { board = g; note = '배차 간격 추정' } else note = '다음 차 정보 없음'
+      }
     } else {
       note = r && r.error ? r.error : '실시간 없음'
     }
@@ -985,7 +1024,7 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing }) {
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
 
   },
   "secrets": function (module, exports, require) {
@@ -1638,6 +1677,14 @@ function parseRoute (j) {
   return { ok: routes.length > 0, error: routes.length ? null : STATUS_TEXT.NO_RESULTS, landingURL: (j.properties && j.properties.landingURL) || null, routes }
 }
 
+/**
+ * 응답 글자에서 경로 좌표 목록을 첫 점만 남기고 줄인다 (JSON.parse 전에).
+ * "points":[[x,y],[x,y],...] → "points":[[x,y]]
+ */
+function slimRouteText (text) {
+  return String(text).replace(/("points"\s*:\s*\[\s*\[[^\]]*\])(?:\s*,\s*\[[^\]]*\])*/g, '$1')
+}
+
 function startPoint (path) {
   const p = path && Array.isArray(path.points) && path.points[0]
   if (!p || !Number.isFinite(Number(p[0])) || !Number.isFinite(Number(p[1]))) return null
@@ -1652,7 +1699,7 @@ function legName (leg) {
   return names.slice(0, 2).join('·') + (names.length > 2 ? ' 외' : '')
 }
 
-module.exports = { authHeader, searchUrl, parseSearch, routeUrl, parseRoute, legName, STATUS_TEXT }
+module.exports = { slimRouteText, authHeader, searchUrl, parseSearch, routeUrl, parseRoute, legName, STATUS_TEXT }
 
   },
   "transit/quota": function (module, exports, require) {

@@ -221,6 +221,20 @@ test('자동 실행: 주말·공휴일이면 보내지 않는다', async () => {
   await e.run()
   if (/쉬는 날/.test(e.out.shortcutOutput)) assert.equal(e.out.notifications.length, 0)
   else assert.equal(e.out.notifications.length, 1)
+  // 단축어 실행은 가볍게: 공휴일 조회 없음, 알림창 없음, 요청 시간 제한 짧게
+  assert.ok(!e.out.requests.some(r => r.url.includes('B090041')))
+  assert.equal(e.out.alerts.length, 0)
+})
+
+test('단축어 실행 중 예외가 나도 알림창 대신 알림으로 알리고 끝난다', async () => {
+  const dir = withSettings({ places: PLACES, routes: { toWork: MINE } })
+  const e = makeEnv({ mode: 'shortcut', shortcutParameter: 'force 출근', libDir: dir })
+  // 설정 파일 읽기를 깨뜨려 예외 유도: 저장 폴더를 파일로 바꿔 둠
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.writeFileSync(dir, 'x')
+  await e.run()
+  assert.equal(e.out.alerts.length, 0)
+  assert.ok(e.out.shortcutOutput)
 })
 
 test('앱: 내 경로·추천·최단 비교 → 추천을 내 경로로 지정', async () => {
