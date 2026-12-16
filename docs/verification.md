@@ -328,3 +328,10 @@
 | 앱 호출 줄이기 | 수정 | 방향별 조회 결과를 **이번 실행 동안 메모리에만** 90초 기억(방향을 왔다 갔다 해도 다시 부르지 않음). 설정에서 돌아올 때·버스 메뉴 뒤에는 집·회사·키·내 경로가 바뀐 경우에만 다시 조회. 새로고침 아이콘은 항상 다시 조회. 카카오 응답을 저장하지 않는 원칙은 그대로(파일에 쓰지 않음) | — |
 | 위젯 호출 줄이기 | 수정 | `refreshAfterDate` 를 시간대별로: 평일 06:00–09:30·16:30–20:30 은 10분, 그 밖 60분, 00–05시 120분, 쉬는 날 60분. 실제 갱신은 iOS 가 정함 | https://scriptable.app/docs/reference/listwidget |
 | 새로고침 눌렀는지 | 수정 | `setAction(…, {id:'refresh'})` 로 다시 실행되면 `args.widgetAction.id === 'refresh'` → 아래 줄을 강조색 "✓ 새로 고침함 HH:MM:SS"로(다음 자동 갱신 때 원래대로). 옛 버전의 `addRefreshButton` 은 "The render receives no widget action" 이라 표시 안 됨 | https://scriptable.app/docs/reference/widgetstack |
+
+## 27. 새로고침 버튼 모양 (0.8.1, 2026-12-16)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| "새로 고침함" 표시 | 기기에서 안 보임 | 0.8.0 의 `args.widgetAction.id === 'refresh'` 표시가 기기에서 나오지 않음 → `setAction` 으로 다시 실행될 때 widgetAction 이 넘어오지 않는 것으로 보임(문서는 addButton 에만 명시). 표시는 남겨 두되 의존하지 않음 | https://scriptable.app/docs/reference/widgetstack |
+| 버튼 모양 | 수정 | 사용자 요청(카카오맵 위젯처럼): 회색 동그라미(26pt, 중간 위젯 22pt) 안에 화살표. `setAction` 은 "스택 내용을 버튼 모양으로" 쓰므로 누르는 동안 iOS 가 흐리게 표시 → 눌린 것이 보임. 기기 확인 필요 | 위 링크 |
