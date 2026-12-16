@@ -7,6 +7,8 @@ const PALETTE = {
   ok: ['#1E7B34', '#30D158'],
   caution: ['#7A5600', '#FFD60A'],
   danger: ['#C4231A', '#FF6961'],
+  card: ['#F2F2F7', '#2C2C2E'],
+  band: ['#E5E5EA', '#3A3A3C'],
   warm: ['#B24A00', '#FF9F0A'],
   cold: ['#0A5BC4', '#64B5FF']
 }
@@ -21,9 +23,10 @@ function color (name) {
 function header (table, title, subtitle) {
   const r = new UITableRow()
   r.isHeader = true
-  r.height = subtitle ? 60 : 44
+  r.height = subtitle ? 62 : 46
+  r.backgroundColor = color('band')
   const c = r.addText(title, subtitle || null)
-  c.titleFont = Font.boldSystemFont(17)
+  c.titleFont = Font.boldSystemFont(20)
   if (subtitle) { c.subtitleFont = Font.systemFont(13); c.subtitleColor = color('sub') }
   table.addRow(r)
   return r
@@ -66,6 +69,7 @@ function cells (table, list, opts = {}) {
     cell.titleColor = color(c.tone || 'ink')
     if (c.sub) { cell.subtitleFont = fontOf(c.subSize || 12, c.subWeight); cell.subtitleColor = color(c.subTone || 'sub') }
   }
+  if (opts.bg) r.backgroundColor = color(opts.bg)
   if (opts.onSelect) { r.onSelect = opts.onSelect; r.dismissOnSelect = false }
   table.addRow(r)
   return r
@@ -89,7 +93,7 @@ function action (table, title, onSelect, opts = {}) {
   return line(table, title, { ...opts, tone: opts.destructive ? 'danger' : 'accent', bold: true, onSelect })
 }
 
-function space (table, h = 12) {
+function space (table, h = 20) {
   const r = new UITableRow()
   r.height = h
   table.addRow(r)

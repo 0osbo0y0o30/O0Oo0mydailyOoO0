@@ -87,7 +87,7 @@ function busTimes (arrivals, names, fetchedAt) {
   const out = []
   for (const a of arrivals || []) {
     if (want.length && !want.includes(normRoute(a.route))) continue
-    for (const b of a.buses) out.push({ at: fetchedAt + b.sec * 1000, last: !!b.last })
+    for (const b of a.buses) out.push({ at: fetchedAt + b.sec * 1000, last: !!b.last, route: a.route })
   }
   return out.sort((x, y) => x.at - y.at)
 }
@@ -148,10 +148,20 @@ function timeline (route, rt, nowMs) {
     let kind = 'estimated'
     let note = null
     let last = false
+    let name = legName(step)
+    let alt = null
+    // 내 경로에 버스를 여러 개 골라 둔 구간: 이름은 고른 버스들, 실시간이면 실제로 탈 버스
+    if (r && r.names && r.names.length > 1) name = r.names.slice(0, 2).join('·') + (r.names.length > 2 ? ' 외' : '')
     if (r && r.ok) {
       const nx = r.times.find(x => x.at >= t - 30000)
       if (nx) {
         board = Math.max(t, nx.at); kind = 'realtime'; last = nx.last
+        if (nx.route) {
+          name = nx.route
+          // 같은 정류장의 다른 고른 버스 중 다음 차 (예: 다음 200 22:46)
+          const o = r.times.find(x => x.at > nx.at - 30000 && x.route && normRoute(x.route) !== normRoute(nx.route))
+          if (o) alt = { name: o.route, at: Math.max(t, o.at) }
+        }
       } else {
         // 실시간 목록(보통 다음 2대)보다 늦게 도착 → 배차 간격으로 이어서 추정
         const g = projectByHeadway(r.times, t)
@@ -161,7 +171,7 @@ function timeline (route, rt, nowMs) {
       note = r && r.error ? r.error : '실시간 없음'
     }
     if (firstBoard == null) firstBoard = board
-    legs.push({ type: step.type, name: legName(step), vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
+    legs.push({ type: step.type, name, alt, vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
     t = board + step.sec * 1000
   }
   const firstRealtime = !!legs[0] && legs[0].kind === 'realtime'
@@ -188,7 +198,32 @@ function headline (plan, nowMs) {
 function legLine (l) {
   const what = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   const tag = l.kind === 'realtime' ? (l.last ? ' 막차' : '') : ' 추정'
-  return `${what} · ${l.from} ${hm(l.boardAt)}${tag}`
+  return `${what} · ${l.from} ${hm(l.boardAt)}${tag}` + (l.alt ? ` (다음 ${l.alt.name} ${hm(l.alt.at)})` : '')
+}
+
+/**
+ * 버스 구간 후보: 카카오 경로 목록 전체에서 같은 탑승·하차 정류장인 버스 구간의 노선 이름을 모은다.
+ * (카카오는 같은 정류장에서 버스만 다른 경로를 따로 보여 줄 때가 많다)
+ */
+function busCandidates (routes, from, to) {
+  const out = []
+  for (const r of routes || []) {
+    for (const l of r.legs || []) {
+      if (l.type !== 'BUS' || !sameName(l.stops[0], from) || !sameName(l.stops[l.stops.length - 1], to)) continue
+      for (const v of l.vehicles) if (v.name && !out.some(n => normRoute(n) === normRoute(v.name))) out.push(v.name)
+    }
+  }
+  return out
+}
+
+/** 내 경로의 한 버스 구간에 탈 버스 목록 바꾸기 → 새 pinned (검증 거침) */
+function setLegNames (pinned, i, names) {
+  const p = JSON.parse(JSON.stringify(pinned))
+  if (!p.legs[i] || p.legs[i].type !== 'BUS') return cleanPinned(p)
+  p.legs[i].names = [...new Set((names || []).map(n => String(n).trim()).filter(Boolean))].slice(0, 10)
+  const c = cleanPinned(p)
+  if (c) c.summary = c.legs.map(l => l.type === 'BUS' && l.names.length > 1 ? l.names.slice(0, 2).join('·') : (l.names[0] || '')).join(' → ')
+  return c
 }
 
 // 노선 색 (서울 지하철 공식 노선색, 서울 버스 유형색). 색은 꾸밈일 뿐, 노선 이름 글자를 항상 같이 쓴다.
@@ -268,4 +303,4 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }

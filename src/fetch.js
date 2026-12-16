@@ -281,14 +281,24 @@ function createSession (store, timeoutS = 12) {
         if (!stop) throw new Error('정류장을 찾지 못함')
         const names = saved && saved.names.length ? saved.names : leg.vehicles.map(v => v.name)
         const b = await busArrivals(stop)
-        return { ok: true, times: R.busTimes(b.arrivals, names, b.fetchedAt) }
+        return { ok: true, times: R.busTimes(b.arrivals, names, b.fetchedAt), names }
       } catch (e) {
-        return { ok: false, times: [], error: clean(e) }
+        return { ok: false, times: [], error: clean(e), names: saved && saved.type === 'BUS' ? saved.names : null }
       }
     }))
   }
 
-  return { keys, routes, findBusStop, legRealtime, save: () => guard.save(), usage: () => guard.usage() }
+  /** 정류장을 지나는 모든 노선 이름 (서울: 도착 정보 목록, 경기: 경유 노선 목록) */
+  function stopRoutes (stop) {
+    return once('routes:' + stop.provider + ':' + stop.id, async () => {
+      if (!keys.dataGoKr) throw new Error('공공데이터포털 키 없음')
+      if (stop.provider === 'seoul') return (await busArrivals(stop)).arrivals.map(a => a.route)
+      guard.take('ggBus')
+      return B.parseGgRoutes(await http(B.ggRoutesUrl(keys.dataGoKr, stop.id), { timeoutS })).map(r => r.route)
+    })
+  }
+
+  return { keys, routes, findBusStop, legRealtime, stopRoutes, save: () => guard.save(), usage: () => guard.usage() }
 }
 
 /** 방향별 출발·도착 장소 */
@@ -348,6 +358,17 @@ async function pinRoute (store, route) {
   }))
   ses.save()
   return { pinned: R.cleanPinned(pinned), unresolved }
+}
+
+/** 내 경로 버스 구간에서 고를 수 있는 노선: 정류장을 지나는 모든 노선 (이름 순, 중복 없이) */
+async function stopRouteNames (store, stop) {
+  const ses = createSession(store, 10)
+  try {
+    const names = await ses.stopRoutes(stop)
+    return [...new Set(names.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }))
+  } finally {
+    ses.save()
+  }
 }
 
 /**
@@ -412,4 +433,4 @@ async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.n
   }
 }
 
-module.exports = { loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+module.exports = { stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }

@@ -173,3 +173,28 @@ test('노선 배지: 지하철 공식색, 버스 유형색 (유형 글자 → �
   assert.equal(R.kindLabel({ kind: 'realtime', last: true }), '막차')
   assert.equal(R.kindLabel({ kind: 'estimated' }), '추정')
 })
+
+test('버스 후보: 카카오 경로 목록에서 같은 정류장 구간의 버스를 모은다', () => {
+  const leg = (from, to, names) => ({ type: 'BUS', stops: [from, to], vehicles: names.map(name => ({ name })) })
+  const routes = [{ legs: [leg('가정류장', '나정류장', ['100'])] }, { legs: [leg('가정류장', '나정류장', ['200', '100'])] }, { legs: [leg('다른곳', '나정류장', ['300'])] }]
+  assert.deepEqual(R.busCandidates(routes, '가정류장', '나정류장'), ['100', '200'])
+  const pinned = { legs: [{ type: 'BUS', from: '가정류장', to: '나정류장', names: ['100'] }, { type: 'SUBWAY', from: 'A역', to: 'B역', names: ['2호선'] }], summary: '100 → 2호선' }
+  const p2 = R.setLegNames(pinned, 0, ['100', '200', '100', ''])
+  assert.deepEqual(p2.legs[0].names, ['100', '200'])
+  assert.equal(p2.summary, '100·200 → 2호선')
+  assert.deepEqual(R.setLegNames(pinned, 1, ['x']).legs[1].names, ['2호선']) // 지하철 구간은 그대로
+})
+
+test('버스 여러 개: 먼저 오는 버스를 타고, 다른 버스의 다음 차를 alt 로', () => {
+  const NOW = Date.UTC(2026, 11, 16, 0, 0)
+  const route = { steps: [{ type: 'WALKING', sec: 120 }, { type: 'BUS', sec: 600, stops: ['가', '나'], vehicles: [{ name: '100' }] }], legs: [] }
+  const rt = [{ ok: true, names: ['100', '200'], times: [{ at: NOW + 60000, route: '200' }, { at: NOW + 4 * 60000, route: '100' }, { at: NOW + 9 * 60000, route: '200' }] }]
+  const p = R.timeline(route, rt, NOW)
+  assert.equal(p.legs[0].name, '100')
+  assert.equal(p.legs[0].boardAt, NOW + 4 * 60000)
+  assert.deepEqual(p.legs[0].alt, { name: '200', at: NOW + 9 * 60000 })
+  assert.match(R.legLine(p.legs[0]), /^버스 100 · 가 \d\d:\d\d \(다음 200 \d\d:\d\d\)$/)
+  // 실시간이 없으면 고른 버스들 이름
+  const q = R.timeline(route, [{ ok: false, error: 'x', names: ['100', '200'], times: [] }], NOW)
+  assert.equal(q.legs[0].name, '100·200')
+})

@@ -1,4 +1,4 @@
-// My Daily 0.5.3 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.6.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -16,7 +16,9 @@ const DEFAULT_SETTINGS = {
   // 방향별 "내 경로" (카카오 결과에서 고른 것. 정류장·역 이름과 노선 이름만)
   routes: { toWork: null, toHome: null },
   // 주말·공휴일에는 자동 알림을 보내지 않음 (앱에서 "지금 보내기"는 항상 보냄)
-  skipHolidays: true
+  skipHolidays: true,
+  // 위젯의 경로 카드를 누르면: 'app'(My Daily 경로 화면) | 'kakao'(카카오맵 경로)
+  widgetTap: 'app'
 }
 
 function cleanPlace (p) {
@@ -41,6 +43,7 @@ function mergeSettings (saved) {
     out.routes.toHome = cleanPinned(saved.routes.toHome)
   }
   if (typeof saved.skipHolidays === 'boolean') out.skipHolidays = saved.skipHolidays
+  if (saved.widgetTap === 'kakao' || saved.widgetTap === 'app') out.widgetTap = saved.widgetTap
   return out
 }
 
@@ -331,14 +334,24 @@ function createSession (store, timeoutS = 12) {
         if (!stop) throw new Error('정류장을 찾지 못함')
         const names = saved && saved.names.length ? saved.names : leg.vehicles.map(v => v.name)
         const b = await busArrivals(stop)
-        return { ok: true, times: R.busTimes(b.arrivals, names, b.fetchedAt) }
+        return { ok: true, times: R.busTimes(b.arrivals, names, b.fetchedAt), names }
       } catch (e) {
-        return { ok: false, times: [], error: clean(e) }
+        return { ok: false, times: [], error: clean(e), names: saved && saved.type === 'BUS' ? saved.names : null }
       }
     }))
   }
 
-  return { keys, routes, findBusStop, legRealtime, save: () => guard.save(), usage: () => guard.usage() }
+  /** 정류장을 지나는 모든 노선 이름 (서울: 도착 정보 목록, 경기: 경유 노선 목록) */
+  function stopRoutes (stop) {
+    return once('routes:' + stop.provider + ':' + stop.id, async () => {
+      if (!keys.dataGoKr) throw new Error('공공데이터포털 키 없음')
+      if (stop.provider === 'seoul') return (await busArrivals(stop)).arrivals.map(a => a.route)
+      guard.take('ggBus')
+      return B.parseGgRoutes(await http(B.ggRoutesUrl(keys.dataGoKr, stop.id), { timeoutS })).map(r => r.route)
+    })
+  }
+
+  return { keys, routes, findBusStop, legRealtime, stopRoutes, save: () => guard.save(), usage: () => guard.usage() }
 }
 
 /** 방향별 출발·도착 장소 */
@@ -398,6 +411,17 @@ async function pinRoute (store, route) {
   }))
   ses.save()
   return { pinned: R.cleanPinned(pinned), unresolved }
+}
+
+/** 내 경로 버스 구간에서 고를 수 있는 노선: 정류장을 지나는 모든 노선 (이름 순, 중복 없이) */
+async function stopRouteNames (store, stop) {
+  const ses = createSession(store, 10)
+  try {
+    const names = await ses.stopRoutes(stop)
+    return [...new Set(names.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }))
+  } finally {
+    ses.save()
+  }
 }
 
 /**
@@ -462,7 +486,7 @@ async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.n
   }
 }
 
-module.exports = { loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+module.exports = { stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
 
   },
   "holidays": function (module, exports, require) {
@@ -673,7 +697,7 @@ async function notify (dir, title, body) {
 
 async function widgetView (store, dir, family) {
   const settings = store.loadSettings()
-  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null }
+  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, tap: settings.widgetTap }
   // 날씨는 큰 위젯(세로로 긴 위젯 포함)에만
   const weather = family === 'large' || /^extraLarge/.test(family || '')
     ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)
@@ -686,6 +710,7 @@ async function widgetView (store, dir, family) {
   const [res, w] = await Promise.all([F.evaluate({ store, settings, dir, detail: 'main', timeoutS: 6 }), weather])
   v.weather = w
   v.fetchedAt = res.fetchedAt
+  v.landingURL = res.landingURL || null
   if (!res.ok) v.message = '조회 불가 (' + res.error + ')'
   else if (res.mineMissing) v.message = '이번 조회에서 내 경로를 못 찾았어요. 눌러서 앱에서 확인해 주세요'
   else v.mine = res.list[0]
@@ -757,7 +782,7 @@ async function run (ctx) {
       },
       sendNow: d => sendRouteAlert(store, d),
       usage: () => Q.usageText(store.loadQuota(), seoulDateKey(new Date()))
-    }, input.dir)
+    }, input.dir, (args.queryParameters || {}).section)
     return
   }
 
@@ -973,7 +998,7 @@ function busTimes (arrivals, names, fetchedAt) {
   const out = []
   for (const a of arrivals || []) {
     if (want.length && !want.includes(normRoute(a.route))) continue
-    for (const b of a.buses) out.push({ at: fetchedAt + b.sec * 1000, last: !!b.last })
+    for (const b of a.buses) out.push({ at: fetchedAt + b.sec * 1000, last: !!b.last, route: a.route })
   }
   return out.sort((x, y) => x.at - y.at)
 }
@@ -1034,10 +1059,20 @@ function timeline (route, rt, nowMs) {
     let kind = 'estimated'
     let note = null
     let last = false
+    let name = legName(step)
+    let alt = null
+    // 내 경로에 버스를 여러 개 골라 둔 구간: 이름은 고른 버스들, 실시간이면 실제로 탈 버스
+    if (r && r.names && r.names.length > 1) name = r.names.slice(0, 2).join('·') + (r.names.length > 2 ? ' 외' : '')
     if (r && r.ok) {
       const nx = r.times.find(x => x.at >= t - 30000)
       if (nx) {
         board = Math.max(t, nx.at); kind = 'realtime'; last = nx.last
+        if (nx.route) {
+          name = nx.route
+          // 같은 정류장의 다른 고른 버스 중 다음 차 (예: 다음 200 22:46)
+          const o = r.times.find(x => x.at > nx.at - 30000 && x.route && normRoute(x.route) !== normRoute(nx.route))
+          if (o) alt = { name: o.route, at: Math.max(t, o.at) }
+        }
       } else {
         // 실시간 목록(보통 다음 2대)보다 늦게 도착 → 배차 간격으로 이어서 추정
         const g = projectByHeadway(r.times, t)
@@ -1047,7 +1082,7 @@ function timeline (route, rt, nowMs) {
       note = r && r.error ? r.error : '실시간 없음'
     }
     if (firstBoard == null) firstBoard = board
-    legs.push({ type: step.type, name: legName(step), vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
+    legs.push({ type: step.type, name, alt, vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
     t = board + step.sec * 1000
   }
   const firstRealtime = !!legs[0] && legs[0].kind === 'realtime'
@@ -1074,7 +1109,32 @@ function headline (plan, nowMs) {
 function legLine (l) {
   const what = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   const tag = l.kind === 'realtime' ? (l.last ? ' 막차' : '') : ' 추정'
-  return `${what} · ${l.from} ${hm(l.boardAt)}${tag}`
+  return `${what} · ${l.from} ${hm(l.boardAt)}${tag}` + (l.alt ? ` (다음 ${l.alt.name} ${hm(l.alt.at)})` : '')
+}
+
+/**
+ * 버스 구간 후보: 카카오 경로 목록 전체에서 같은 탑승·하차 정류장인 버스 구간의 노선 이름을 모은다.
+ * (카카오는 같은 정류장에서 버스만 다른 경로를 따로 보여 줄 때가 많다)
+ */
+function busCandidates (routes, from, to) {
+  const out = []
+  for (const r of routes || []) {
+    for (const l of r.legs || []) {
+      if (l.type !== 'BUS' || !sameName(l.stops[0], from) || !sameName(l.stops[l.stops.length - 1], to)) continue
+      for (const v of l.vehicles) if (v.name && !out.some(n => normRoute(n) === normRoute(v.name))) out.push(v.name)
+    }
+  }
+  return out
+}
+
+/** 내 경로의 한 버스 구간에 탈 버스 목록 바꾸기 → 새 pinned (검증 거침) */
+function setLegNames (pinned, i, names) {
+  const p = JSON.parse(JSON.stringify(pinned))
+  if (!p.legs[i] || p.legs[i].type !== 'BUS') return cleanPinned(p)
+  p.legs[i].names = [...new Set((names || []).map(n => String(n).trim()).filter(Boolean))].slice(0, 10)
+  const c = cleanPinned(p)
+  if (c) c.summary = c.legs.map(l => l.type === 'BUS' && l.names.length > 1 ? l.names.slice(0, 2).join('·') : (l.names[0] || '')).join(' → ')
+  return c
 }
 
 // 노선 색 (서울 지하철 공식 노선색, 서울 버스 유형색). 색은 꾸밈일 뿐, 노선 이름 글자를 항상 같이 쓴다.
@@ -1154,7 +1214,7 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
 
   },
   "secrets": function (module, exports, require) {
@@ -2127,8 +2187,37 @@ async function keyMenu (env, name) {
 
 // ── 경로 ──
 
+/**
+ * 버스 구간에서 탈 버스 고르기 (여러 개). 고른 버스 중 먼저 오는 차로 계산한다.
+ * 후보: 지금 고른 것 + 카카오 경로에 나온 같은 정류장 버스 + 정류장을 지나는 모든 노선
+ * @returns {Promise<string[]|null>} 취소하면 null
+ */
+async function pickBuses (env, from, stop, current, kakaoNames) {
+  let stopNames = []
+  let err = null
+  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stop) } catch (e) { err = Sec.safeMessage(e) } }
+  const all = []
+  for (const n of [...current, ...kakaoNames, ...stopNames]) if (n && !all.includes(n)) all.push(n)
+  const sel = new Set(current)
+  for (;;) {
+    const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}`)]
+    const msg = `${from} 에서 탈 버스를 모두 고르세요. 고른 버스 중 먼저 오는 차로 계산해요.` +
+      (stop ? '' : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
+    const i = await K.choose('탈 버스 고르기', opts, msg)
+    if (i < 0) return null
+    if (i === 0) {
+      if (sel.size) return all.filter(n => sel.has(n))
+      await K.notice('하나 이상 골라 주세요')
+      continue
+    }
+    const n = all[i - 1]
+    if (sel.has(n)) sel.delete(n)
+    else sel.add(n)
+  }
+}
+
 /** 카카오 경로 하나를 이 방향의 "내 경로"로 저장 */
-async function pin (env, dir, route) {
+async function pin (env, dir, route, allRoutes) {
   if (!Sec.has('dataGoKr') && route.legs.some(l => l.type === 'BUS')) {
     if (!await K.confirm('버스 실시간 없이 저장할까요?', '공공데이터포털 키가 없어 버스 정류장을 찾을 수 없어요. 키를 넣은 뒤 다시 지정하면 버스 실시간이 나와요.', '그래도 저장')) return false
   }
@@ -2144,11 +2233,21 @@ async function pin (env, dir, route) {
     const j = await K.choose(`"${leg.stops[0]}" 정류장 고르기`, opts, `버스 ${leg.vehicles.map(v => v.name).join('·')} 타는 정류장을 골라 주세요. 길 건너편은 번호가 달라요.`)
     if (j >= 0) { const s = r.stops[j]; pinned.legs[i].stop = { provider: s.provider, id: s.id, name: s.name, no: s.no } }
   }
+  // 버스 구간마다 탈 버스 고르기 (같은 정류장에서 여러 버스를 탈 수 있을 때)
+  let saved = R.cleanPinned(pinned)
+  for (let i = 0; saved && i < saved.legs.length; i++) {
+    const leg = saved.legs[i]
+    if (leg.type !== 'BUS') continue
+    const kakao = R.busCandidates(allRoutes || [route], leg.from, leg.to)
+    if (!leg.stop && kakao.length <= leg.names.length) continue
+    const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
+    if (names) saved = R.setLegNames(saved, i, names)
+  }
   const s = env.settings()
-  s.routes[dir] = R.cleanPinned(pinned)
+  s.routes[dir] = saved
   env.saveSettings(s)
   const miss = pinned.legs.filter(l => l.type === 'BUS' && !l.stop).length
-  await K.notice(`${R.DIR_LABEL[dir]} 내 경로로 저장했어요`, pinned.summary + (miss ? `\n\n버스 정류장 ${miss}곳을 못 찾아 그 구간은 "추정"으로 나와요.` : ''))
+  await K.notice(`${R.DIR_LABEL[dir]} 내 경로로 저장했어요`, (saved ? saved.summary : pinned.summary) + (miss ? `\n\n버스 정류장 ${miss}곳을 못 찾아 그 구간은 "추정"으로 나와요.` : ''))
   return true
 }
 
@@ -2161,7 +2260,7 @@ async function choiceMenu (env, state, ch) {
   const i = await K.choose(ch.labels.join(' · '), opts, routeTitle(ch.route))
   if (i < 0) return false
   if (opts[i] === '카카오맵에서 열기') { Safari.open(state.result.landingURL); return false }
-  return pin(env, state.dir, ch.route)
+  return pin(env, state.dir, ch.route, state.result && state.result.all)
 }
 
 async function pickFromAll (env, state) {
@@ -2169,7 +2268,7 @@ async function pickFromAll (env, state) {
   if (!all.length) { await K.notice('먼저 경로를 조회해 주세요'); return false }
   const i = await K.choose(`${R.DIR_LABEL[state.dir]} 경로 ${all.length}개`, all.map(routeTitle), '내가 실제로 타는 환승 경로를 고르세요. 버스 번호가 여러 개인 구간은 그중 아무거나 타는 것으로 봐요.')
   if (i < 0) return false
-  return pin(env, state.dir, all[i])
+  return pin(env, state.dir, all[i], all)
 }
 
 const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
@@ -2179,7 +2278,7 @@ function planRow (table, ch, nowMs, onSelect) {
   const p = ch.plan
   const meta = `${ch.labels.join(' · ')} · ${ch.route.summary}`
   if (!p) {
-    return K.cells(table, [{ text: `${hm(nowMs + ch.route.totalSec * 1000)} 도착`, size: 19, weight: 'bold', sub: `${meta} · 카카오 예상 ${ch.route.totalMin}분`, w: 100 }], { height: 64, onSelect })
+    return K.cells(table, [{ text: `${hm(nowMs + ch.route.totalSec * 1000)} 도착`, size: 19, weight: 'bold', sub: `${meta} · 카카오 예상 ${ch.route.totalMin}분`, w: 100 }], { height: 64, onSelect, bg: 'card' })
   }
   const est = p.legs.some(l => l.kind !== 'realtime')
   const left = Math.round((p.leaveBy - nowMs) / 60000)
@@ -2190,7 +2289,7 @@ function planRow (table, ch, nowMs, onSelect) {
   return K.cells(table, [
     { text: `${go} → ${hm(p.arriveAt)} 도착`, size: 19, weight: 'bold', sub: `${meta} · ${p.minutes}분${est ? ' · 일부 추정' : ''}`, w: 76 },
     { ...right, size: 17, weight: 'bold', right: true, w: 24 }
-  ], { height: 66, onSelect })
+  ], { height: 66, onSelect, bg: 'card' })
 }
 
 /** 구간 한 줄: 노선(노선색 글자) · 탑승 정류장 · 시각 · 실시간/추정 */
@@ -2200,10 +2299,10 @@ function legRow (table, l) {
   const name = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   K.cells(table, [
     { text: '▍' + name, size: 14, weight: 'bold', tone: st.color, w: 30 },
-    { text: l.from, size: 14, sub: l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
+    { text: l.from, size: 14, sub: l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
     { text: hm(l.boardAt), size: 15, weight: 'semibold', tone: l.kind === 'realtime' ? 'ink' : 'sub', right: true, w: 14 },
     { text: kind, size: 12, weight: 'semibold', tone: KIND_TONE[kind], right: true, w: 12 }
-  ], { height: l.kind !== 'realtime' && l.note ? 44 : 36 })
+  ], { height: l.kind !== 'realtime' && l.note || l.alt ? 44 : 36, bg: 'card' })
 }
 
 function renderResult (table, env, state, reload) {
@@ -2213,7 +2312,7 @@ function renderResult (table, env, state, reload) {
   if (!res.ok) { K.line(table, '경로 조회 불가 (' + res.error + ')', { tone: 'danger', height: 56 }); return }
   if (res.mineMissing) K.line(table, '이번 조회에서 내 경로를 못 찾았어요 (카카오 경로 목록에 없음)', { tone: 'caution', small: true, height: 50 })
   res.list.forEach((ch, i) => {
-    if (i) K.space(table, 8)
+    if (i) K.space(table, 14)
     planRow(table, ch, res.fetchedAt, async () => { if (await choiceMenu(env, state, ch)) await reload(true) })
     if (ch.plan) for (const l of ch.plan.legs) legRow(table, l)
   })
@@ -2261,7 +2360,9 @@ function render (env, table, state) {
   const dirLabel = R.DIR_LABEL[state.dir]
   const pinned = s.routes[state.dir]
 
-  K.header(table, 'My Daily', '출퇴근 경로 · 버스·지하철 실시간 · 날씨')
+  // 위젯 날씨 카드로 열면 날씨를 맨 위에
+  if (state.section === 'weather') { renderWeather(table, state); K.space(table) }
+  K.header(table, '경로', '출퇴근 · 버스·지하철 실시간')
   K.cells(table, [
     { text: state.dir === 'toWork' ? '출근  집 → 회사' : '퇴근  회사 → 집', size: 17, weight: 'bold', sub: '누르면 방향 바꾸기', w: 70 },
     { text: '새로 조회', size: 15, weight: 'semibold', tone: 'accent', right: true, w: 30 }
@@ -2275,9 +2376,7 @@ function render (env, table, state) {
     }
   })
   renderResult(table, env, state, reload)
-
-  K.space(table)
-  renderWeather(table, state)
+  if (state.section !== 'weather') { K.space(table); renderWeather(table, state) }
 
   K.space(table)
   K.header(table, `${dirLabel} 내 경로`)
@@ -2289,6 +2388,22 @@ function render (env, table, state) {
       if (await K.confirm('내 경로 해제', pinned.summary, '해제', true)) { const n = env.settings(); n.routes[state.dir] = null; env.saveSettings(n) }
     })
   })
+  if (pinned) {
+    pinned.legs.forEach((leg, i) => {
+      if (leg.type !== 'BUS') return
+      K.kv(table, `버스 · ${leg.from}`, leg.names.join(' · ') || '–', {
+        note: leg.names.length > 1 ? '먼저 오는 차로 계산 · 누르면 버스 고르기' : '누르면 이 정류장에서 탈 버스 추가',
+        onSelect: run(async () => {
+          const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
+          const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
+          if (!names) return
+          const n = env.settings()
+          n.routes[state.dir] = R.setLegNames(n.routes[state.dir], i, names)
+          env.saveSettings(n)
+        })
+      })
+    })
+  }
   K.action(table, '전체 경로에서 내 경로 고르기', async () => { if (await pickFromAll(env, state)) await load(env, table, state) })
   K.action(table, `지금 ${dirLabel} 알림 보내기`, run(async () => { state.last = await env.sendNow(state.dir) }), { sub: '알림이 잘 오는지 확인' })
   if (state.last) K.line(table, state.last.title + '\n' + state.last.body, { small: true, height: Math.min(260, 36 + state.last.body.split('\n').length * 18) })
@@ -2313,6 +2428,13 @@ function render (env, table, state) {
     onSelect: run(async () => { const n = env.settings(); n.skipHolidays = !n.skipHolidays; env.saveSettings(n) })
   })
   K.action(table, '출퇴근 시간 자동 알림 만들기 (단축어 안내)', () => Safari.open(DOCS + 'setup-03-shortcuts.md'))
+
+  K.space(table)
+  K.header(table, '위젯')
+  K.kv(table, '경로 카드를 누르면', s.widgetTap === 'kakao' ? '카카오맵 경로' : 'My Daily 경로 화면', {
+    note: '누르면 바꾸기 · 날씨 카드는 항상 My Daily 날씨',
+    onSelect: run(async () => { const n = env.settings(); n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'; env.saveSettings(n) })
+  })
 
   if (env.store.hasLegacy()) {
     K.space(table)
@@ -2350,10 +2472,10 @@ async function load (env, table, state) {
   render(env, table, state)
 }
 
-async function runApp (env, dir) {
+async function runApp (env, dir, section) {
   const table = new UITable()
   table.showSeparators = true
-  const state = { dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
+  const state = { section: section === 'weather' ? 'weather' : 'route', dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
   render(env, table, state)
   const shown = table.present(false)
   const wx = env.weather
@@ -2377,6 +2499,8 @@ const PALETTE = {
   ok: ['#1E7B34', '#30D158'],
   caution: ['#7A5600', '#FFD60A'],
   danger: ['#C4231A', '#FF6961'],
+  card: ['#F2F2F7', '#2C2C2E'],
+  band: ['#E5E5EA', '#3A3A3C'],
   warm: ['#B24A00', '#FF9F0A'],
   cold: ['#0A5BC4', '#64B5FF']
 }
@@ -2391,9 +2515,10 @@ function color (name) {
 function header (table, title, subtitle) {
   const r = new UITableRow()
   r.isHeader = true
-  r.height = subtitle ? 60 : 44
+  r.height = subtitle ? 62 : 46
+  r.backgroundColor = color('band')
   const c = r.addText(title, subtitle || null)
-  c.titleFont = Font.boldSystemFont(17)
+  c.titleFont = Font.boldSystemFont(20)
   if (subtitle) { c.subtitleFont = Font.systemFont(13); c.subtitleColor = color('sub') }
   table.addRow(r)
   return r
@@ -2436,6 +2561,7 @@ function cells (table, list, opts = {}) {
     cell.titleColor = color(c.tone || 'ink')
     if (c.sub) { cell.subtitleFont = fontOf(c.subSize || 12, c.subWeight); cell.subtitleColor = color(c.subTone || 'sub') }
   }
+  if (opts.bg) r.backgroundColor = color(opts.bg)
   if (opts.onSelect) { r.onSelect = opts.onSelect; r.dismissOnSelect = false }
   table.addRow(r)
   return r
@@ -2459,7 +2585,7 @@ function action (table, title, onSelect, opts = {}) {
   return line(table, title, { ...opts, tone: opts.destructive ? 'danger' : 'accent', bold: true, onSelect })
 }
 
-function space (table, h = 12) {
+function space (table, h = 20) {
   const r = new UITableRow()
   r.height = h
   table.addRow(r)
@@ -2512,15 +2638,22 @@ module.exports = { cells, header, kv, line, action, space, confirm, notice, choo
 // 홈 화면 위젯 — "내 경로" 하나, 큰 위젯은 날씨 포함
 // Scriptable 전역 사용: ListWidget, WidgetStack, Color, Font, SFSymbol, Size, URLScheme
 //
-// 규칙: 색만으로 상태를 구분하지 않는다 (노선 배지에는 번호 글자, 구간마다 "실시간/추정/막차" 글자), 이모지 없음.
-// 구성 (위 → 아래)
-//   [큰 위젯] 날씨 2줄
-//   출근 · 내 경로
-//   11:27 출발                출발까지 09:12   ← 카운트다운은 위젯이 다시 그려지지 않아도 줄어든다
-//   12:35 도착 · 일부 추정
-//   [2] 정류장·역      11:52  추정           ← 노선색 배지 + 탑승 정류장 + 탑승 시각 + 상태
-//   [큰 위젯] 오늘 날씨(우산 시간대·옷차림), [세로로 긴 위젯] 어제 비교표
-//   교통 11:18 조회                [새로고침]
+// 규칙: 카드는 한 겹(구획 단위), 카드 안에는 노선 배지 같은 작은 표식만. 색만으로 상태를 구분하지 않는다
+// (노선 배지에는 번호 글자, 구간마다 "실시간/추정/막차" 글자), 이모지 없음.
+// 카드마다 누르면 가는 곳이 다르다: 날씨 카드 → 앱 날씨, 경로 카드 → 앱 경로(설정에 따라 카카오맵 경로).
+// 작은 위젯은 iOS 제한으로 위젯 전체가 한 곳으로만 간다.
+//
+//   ┌ 날씨 카드 ───────────────────────┐   (큰 위젯 이상)
+//   │ 5° 이슬비 · 오늘 최고 5° 최저 4°  │
+//   │ = 어제와 비슷해요       우산 필요 │
+//   └──────────────────────────────────┘
+//   ┌ 경로 카드 ───────────────────────┐
+//   │ 출근 · 내 경로        [새로고침]  │
+//   │ 11:27 출발          출발까지 8:41 │
+//   │ 12:35 도착 · 일부 추정            │
+//   │ [100·200] 정류장      11:27 실시간 │
+//   └──────────────────────────────────┘
+//   교통 11:18 · 날씨 11:07 조회
 
 const R = require('../route')
 const W = require('../weather')
@@ -2536,7 +2669,8 @@ const PALETTE = {
   danger: ['#C4231A', '#FF6961'],
   warm: ['#B24A00', '#FF9F0A'],
   cold: ['#0A5BC4', '#64B5FF'],
-  same: ['#6C6C70', '#AEAEB2']
+  same: ['#6C6C70', '#AEAEB2'],
+  card: ['#F2F2F7', '#2C2C2E']
 }
 const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
 
@@ -2588,8 +2722,8 @@ function badge (parent, l, size) {
   return b
 }
 
-/** 구간 한 줄: [배지] 정류장 ……… 11:52 추정 */
-function legRow (w, l) {
+/** 구간 한 줄: [배지] 정류장 ……… 11:52 추정. withAlt 면 다른 버스의 다음 차를 작은 글자로 한 줄 더 */
+function legRow (w, l, withAlt) {
   const row = w.addStack()
   row.centerAlignContent()
   badge(row, l, 11)
@@ -2604,6 +2738,11 @@ function legRow (w, l) {
   tag.size = new Size(30, 0)
   tag.addSpacer()
   text(tag, kind, 10, 'semibold', KIND_TONE[kind])
+  if (withAlt && l.alt) {
+    const a = w.addStack()
+    a.setPadding(0, 2, 0, 0)
+    text(a, `다음 ${l.alt.name} ${hm(l.alt.at)}`, 11, null, 'sub')
+  }
   return row
 }
 
@@ -2639,7 +2778,7 @@ function hero (w, v, size) {
 }
 
 /** 날씨 2줄: '3° 맑음 · 오늘 8° / -2°' / '어제보다 4°C 추워요 …… 우산 필요 없음' */
-function weatherRows (w, wx) {
+function weatherRows (w, wx, extra) {
   if (!wx || !wx.ok) {
     text(w, '날씨 조회 불가' + (wx && wx.error ? ` (${wx.error})` : ''), 12, null, 'sub')
     return
@@ -2663,6 +2802,10 @@ function weatherRows (w, wx) {
   symbol(r2, b.umbrella.symbol, 12, b.umbrella.level >= 2 ? 'cold' : 'sub')
   r2.addSpacer(3)
   text(r2, b.umbrella.label, 13, b.umbrella.level >= 1 ? 'semibold' : null, b.umbrella.level >= 2 ? 'cold' : b.umbrella.level >= 1 ? 'ink' : 'sub')
+  if (extra && b.outfit) {
+    w.addSpacer(2)
+    text(w, [b.outfit.lines[0], b.rain && b.rain.text].filter(Boolean).join(' · '), 12, null, 'sub')
+  }
 }
 
 /** 큰 위젯 아래쪽: 우산 시간대·옷차림. 세로로 긴 위젯은 시간대 비교표까지 */
@@ -2694,6 +2837,54 @@ function weatherDetail (w, wx, tall) {
   }
 }
 
+/** 카드 하나: 옅은 회색 둥근 상자 (가로로 꽉 차게). 누르면 url 로 */
+function card (w, url, pad) {
+  const outer = w.addStack()
+  outer.backgroundColor = color('card')
+  outer.cornerRadius = 12
+  outer.setPadding(pad, pad + 2, pad, pad + 2)
+  if (url) outer.url = url
+  const inner = outer.addStack()
+  inner.layoutVertically()
+  outer.addSpacer()
+  return inner
+}
+
+/** 새로고침 버튼 (iOS 17·최신 Scriptable). 없으면 false */
+function refreshButton (parent, title) {
+  if (typeof parent.addRefreshButton !== 'function') return false
+  parent.addRefreshButton(title)
+  return true
+}
+
+/** 경로 카드 내용. 중간 위젯은 줄 수를 아낀다 */
+function routeBody (c, v, family) {
+  const medium = family === 'medium'
+  const tall = /^extraLarge/.test(family || '')
+  const head = c.addStack()
+  head.centerAlignContent()
+  text(head, `${R.DIR_LABEL[v.dir]} · 내 경로`, 13, 'semibold', 'accent')
+  const p = v.mine && v.mine.plan
+  if (medium && p) {
+    // 중간 위젯: 도착 시각·조회 시각을 머리 줄에
+    const est = p.legs.some(l => l.kind !== 'realtime')
+    text(head, ` · ${hm(p.arriveAt)} 도착${est ? ' · 일부 추정' : ''} · ${hm(v.fetchedAt)} 조회`, 11, null, 'sub')
+  }
+  head.addSpacer()
+  const hasButton = refreshButton(head, '새로고침')
+  c.addSpacer(hasButton ? 2 : 4)
+  if (v.message || !p) {
+    text(c, v.message || '앱에서 내 경로를 지정해 주세요', 15, 'semibold', 'ink', 3)
+    return hasButton
+  }
+  const line2 = hero(c, v, medium ? 24 : 30)
+  if (!medium || !p.firstRealtime) text(c, line2[0], medium ? 12 : 14, 'semibold', line2[1])
+  c.addSpacer(medium ? 4 : 8)
+  const legs = p.legs.slice(0, tall ? 8 : medium ? 3 : 4)
+  legs.forEach((l, i) => { legRow(c, l, !medium); if (i < legs.length - 1) c.addSpacer(medium ? 2 : 5) })
+  return hasButton
+}
+
 /**
  * @param {object} v
  * @param {'toWork'|'toHome'} v.dir
@@ -2707,26 +2898,24 @@ function buildWidget (v, family) {
   const w = new ListWidget()
   w.backgroundColor = color('bg')
   const base = URLScheme.forRunningScript()
-  w.url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir
+  const appURL = section => base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir + (section ? '&section=' + section : '')
+  const routeURL = v.tap === 'kakao' && v.landingURL ? v.landingURL : appURL('route')
   const small = family === 'small'
+  const medium = family === 'medium'
   // 세로로 긴 위젯(extraLargePortrait 등)은 큰 위젯 + 날씨 비교표
   const tall = /^extraLarge/.test(family || '')
   const large = family === 'large' || tall
 
-  if (large) {
-    weatherRows(w, v.weather)
-    w.addSpacer(10)
-  }
-  text(w, `${R.DIR_LABEL[v.dir]} · 내 경로`, small ? 12 : 13, 'semibold', 'accent')
-  w.addSpacer(small ? 2 : 3)
-
-  if (v.message || !v.mine) {
-    text(w, v.message || '앱에서 내 경로를 지정해 주세요', small ? 13 : 15, 'semibold', 'ink', 4)
-  } else {
-    const line2 = hero(w, v, small ? 22 : large ? 30 : 24)
-    text(w, line2[0], small ? 12 : 14, 'semibold', line2[1])
-    if (small) {
-      // 작은 위젯: 첫 구간 배지 + 탑승 정류장
+  if (small) {
+    // 작은 위젯: 카드 없이, 위젯 전체가 경로 화면(또는 카카오맵)으로
+    w.url = routeURL
+    text(w, `${R.DIR_LABEL[v.dir]} · 내 경로`, 12, 'semibold', 'accent')
+    w.addSpacer(2)
+    if (v.message || !v.mine) {
+      text(w, v.message || '앱에서 내 경로를 지정해 주세요', 13, 'semibold', 'ink', 4)
+    } else {
+      const line2 = hero(w, v, 22)
+      text(w, line2[0], 12, 'semibold', line2[1])
       const l = v.mine.plan.legs[0]
       if (l) {
         w.addSpacer(4)
@@ -2736,27 +2925,30 @@ function buildWidget (v, family) {
         row.addSpacer(4)
         text(row, l.from, 11, null, 'sub')
       }
-    } else {
-      w.addSpacer(large ? 8 : 5)
-      const legs = v.mine.plan.legs.slice(0, tall ? 8 : large ? 5 : 3)
-      legs.forEach((l, i) => { legRow(w, l); if (i < legs.length - 1) w.addSpacer(large ? 5 : 2) })
     }
-  }
-  if (large) {
-    w.addSpacer(tall ? 16 : 12)
-    weatherDetail(w, v.weather, tall)
-  }
-  w.addSpacer()
-  const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-  // 아래 줄: 조회 시각 + 새로고침 버튼. 버튼은 앱을 열지 않고 위젯만 다시 그린다
-  // (Scriptable addRefreshButton, iOS 17 이상. 버튼이 없는 옛 Scriptable 에서는 시각만)
-  const foot = w.addStack()
-  foot.centerAlignContent()
-  const canRefresh = typeof foot.addRefreshButton === 'function'
-  text(foot, `교통 ${hm(v.fetchedAt)}${wx} 조회${canRefresh || small ? '' : ' · 갱신은 iOS가 정해요'}`, 10, null, 'sub')
-  if (canRefresh) {
+    w.addSpacer()
+    const foot = w.addStack()
+    foot.centerAlignContent()
+    text(foot, `${hm(v.fetchedAt)} 조회`, 10, null, 'sub')
     foot.addSpacer()
-    foot.addRefreshButton(small ? '갱신' : '새로고침')
+    refreshButton(foot, '갱신')
+  } else {
+    w.url = appURL()
+    w.setPadding(medium ? 10 : 12, medium ? 10 : 12, medium ? 10 : 12, medium ? 10 : 12)
+    if (large) {
+      weatherRows(card(w, appURL('weather'), 10), v.weather, !tall)
+      w.addSpacer(8)
+    }
+    const hasButton = routeBody(card(w, routeURL, medium ? 8 : 10), v, family)
+    if (tall && v.weather && v.weather.ok) {
+      w.addSpacer(8)
+      weatherDetail(card(w, appURL('weather'), 10), v.weather, true)
+    }
+    w.addSpacer()
+    if (!medium || !hasButton) {
+      const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
+      text(w, `교통 ${hm(v.fetchedAt)}${wx} 조회${hasButton ? '' : ' · 갱신은 iOS가 정해요'}`, 10, null, 'sub')
+    }
   }
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)

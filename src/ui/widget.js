@@ -1,15 +1,22 @@
 // 홈 화면 위젯 — "내 경로" 하나, 큰 위젯은 날씨 포함
 // Scriptable 전역 사용: ListWidget, WidgetStack, Color, Font, SFSymbol, Size, URLScheme
 //
-// 규칙: 색만으로 상태를 구분하지 않는다 (노선 배지에는 번호 글자, 구간마다 "실시간/추정/막차" 글자), 이모지 없음.
-// 구성 (위 → 아래)
-//   [큰 위젯] 날씨 2줄
-//   출근 · 내 경로
-//   11:27 출발                출발까지 09:12   ← 카운트다운은 위젯이 다시 그려지지 않아도 줄어든다
-//   12:35 도착 · 일부 추정
-//   [2] 정류장·역      11:52  추정           ← 노선색 배지 + 탑승 정류장 + 탑승 시각 + 상태
-//   [큰 위젯] 오늘 날씨(우산 시간대·옷차림), [세로로 긴 위젯] 어제 비교표
-//   교통 11:18 조회                [새로고침]
+// 규칙: 카드는 한 겹(구획 단위), 카드 안에는 노선 배지 같은 작은 표식만. 색만으로 상태를 구분하지 않는다
+// (노선 배지에는 번호 글자, 구간마다 "실시간/추정/막차" 글자), 이모지 없음.
+// 카드마다 누르면 가는 곳이 다르다: 날씨 카드 → 앱 날씨, 경로 카드 → 앱 경로(설정에 따라 카카오맵 경로).
+// 작은 위젯은 iOS 제한으로 위젯 전체가 한 곳으로만 간다.
+//
+//   ┌ 날씨 카드 ───────────────────────┐   (큰 위젯 이상)
+//   │ 5° 이슬비 · 오늘 최고 5° 최저 4°  │
+//   │ = 어제와 비슷해요       우산 필요 │
+//   └──────────────────────────────────┘
+//   ┌ 경로 카드 ───────────────────────┐
+//   │ 출근 · 내 경로        [새로고침]  │
+//   │ 11:27 출발          출발까지 8:41 │
+//   │ 12:35 도착 · 일부 추정            │
+//   │ [100·200] 정류장      11:27 실시간 │
+//   └──────────────────────────────────┘
+//   교통 11:18 · 날씨 11:07 조회
 
 const R = require('../route')
 const W = require('../weather')
@@ -25,7 +32,8 @@ const PALETTE = {
   danger: ['#C4231A', '#FF6961'],
   warm: ['#B24A00', '#FF9F0A'],
   cold: ['#0A5BC4', '#64B5FF'],
-  same: ['#6C6C70', '#AEAEB2']
+  same: ['#6C6C70', '#AEAEB2'],
+  card: ['#F2F2F7', '#2C2C2E']
 }
 const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
 
@@ -77,8 +85,8 @@ function badge (parent, l, size) {
   return b
 }
 
-/** 구간 한 줄: [배지] 정류장 ……… 11:52 추정 */
-function legRow (w, l) {
+/** 구간 한 줄: [배지] 정류장 ……… 11:52 추정. withAlt 면 다른 버스의 다음 차를 작은 글자로 한 줄 더 */
+function legRow (w, l, withAlt) {
   const row = w.addStack()
   row.centerAlignContent()
   badge(row, l, 11)
@@ -93,6 +101,11 @@ function legRow (w, l) {
   tag.size = new Size(30, 0)
   tag.addSpacer()
   text(tag, kind, 10, 'semibold', KIND_TONE[kind])
+  if (withAlt && l.alt) {
+    const a = w.addStack()
+    a.setPadding(0, 2, 0, 0)
+    text(a, `다음 ${l.alt.name} ${hm(l.alt.at)}`, 11, null, 'sub')
+  }
   return row
 }
 
@@ -128,7 +141,7 @@ function hero (w, v, size) {
 }
 
 /** 날씨 2줄: '3° 맑음 · 오늘 8° / -2°' / '어제보다 4°C 추워요 …… 우산 필요 없음' */
-function weatherRows (w, wx) {
+function weatherRows (w, wx, extra) {
   if (!wx || !wx.ok) {
     text(w, '날씨 조회 불가' + (wx && wx.error ? ` (${wx.error})` : ''), 12, null, 'sub')
     return
@@ -152,6 +165,10 @@ function weatherRows (w, wx) {
   symbol(r2, b.umbrella.symbol, 12, b.umbrella.level >= 2 ? 'cold' : 'sub')
   r2.addSpacer(3)
   text(r2, b.umbrella.label, 13, b.umbrella.level >= 1 ? 'semibold' : null, b.umbrella.level >= 2 ? 'cold' : b.umbrella.level >= 1 ? 'ink' : 'sub')
+  if (extra && b.outfit) {
+    w.addSpacer(2)
+    text(w, [b.outfit.lines[0], b.rain && b.rain.text].filter(Boolean).join(' · '), 12, null, 'sub')
+  }
 }
 
 /** 큰 위젯 아래쪽: 우산 시간대·옷차림. 세로로 긴 위젯은 시간대 비교표까지 */
@@ -183,6 +200,54 @@ function weatherDetail (w, wx, tall) {
   }
 }
 
+/** 카드 하나: 옅은 회색 둥근 상자 (가로로 꽉 차게). 누르면 url 로 */
+function card (w, url, pad) {
+  const outer = w.addStack()
+  outer.backgroundColor = color('card')
+  outer.cornerRadius = 12
+  outer.setPadding(pad, pad + 2, pad, pad + 2)
+  if (url) outer.url = url
+  const inner = outer.addStack()
+  inner.layoutVertically()
+  outer.addSpacer()
+  return inner
+}
+
+/** 새로고침 버튼 (iOS 17·최신 Scriptable). 없으면 false */
+function refreshButton (parent, title) {
+  if (typeof parent.addRefreshButton !== 'function') return false
+  parent.addRefreshButton(title)
+  return true
+}
+
+/** 경로 카드 내용. 중간 위젯은 줄 수를 아낀다 */
+function routeBody (c, v, family) {
+  const medium = family === 'medium'
+  const tall = /^extraLarge/.test(family || '')
+  const head = c.addStack()
+  head.centerAlignContent()
+  text(head, `${R.DIR_LABEL[v.dir]} · 내 경로`, 13, 'semibold', 'accent')
+  const p = v.mine && v.mine.plan
+  if (medium && p) {
+    // 중간 위젯: 도착 시각·조회 시각을 머리 줄에
+    const est = p.legs.some(l => l.kind !== 'realtime')
+    text(head, ` · ${hm(p.arriveAt)} 도착${est ? ' · 일부 추정' : ''} · ${hm(v.fetchedAt)} 조회`, 11, null, 'sub')
+  }
+  head.addSpacer()
+  const hasButton = refreshButton(head, '새로고침')
+  c.addSpacer(hasButton ? 2 : 4)
+  if (v.message || !p) {
+    text(c, v.message || '앱에서 내 경로를 지정해 주세요', 15, 'semibold', 'ink', 3)
+    return hasButton
+  }
+  const line2 = hero(c, v, medium ? 24 : 30)
+  if (!medium || !p.firstRealtime) text(c, line2[0], medium ? 12 : 14, 'semibold', line2[1])
+  c.addSpacer(medium ? 4 : 8)
+  const legs = p.legs.slice(0, tall ? 8 : medium ? 3 : 4)
+  legs.forEach((l, i) => { legRow(c, l, !medium); if (i < legs.length - 1) c.addSpacer(medium ? 2 : 5) })
+  return hasButton
+}
+
 /**
  * @param {object} v
  * @param {'toWork'|'toHome'} v.dir
@@ -196,26 +261,24 @@ function buildWidget (v, family) {
   const w = new ListWidget()
   w.backgroundColor = color('bg')
   const base = URLScheme.forRunningScript()
-  w.url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir
+  const appURL = section => base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir + (section ? '&section=' + section : '')
+  const routeURL = v.tap === 'kakao' && v.landingURL ? v.landingURL : appURL('route')
   const small = family === 'small'
+  const medium = family === 'medium'
   // 세로로 긴 위젯(extraLargePortrait 등)은 큰 위젯 + 날씨 비교표
   const tall = /^extraLarge/.test(family || '')
   const large = family === 'large' || tall
 
-  if (large) {
-    weatherRows(w, v.weather)
-    w.addSpacer(10)
-  }
-  text(w, `${R.DIR_LABEL[v.dir]} · 내 경로`, small ? 12 : 13, 'semibold', 'accent')
-  w.addSpacer(small ? 2 : 3)
-
-  if (v.message || !v.mine) {
-    text(w, v.message || '앱에서 내 경로를 지정해 주세요', small ? 13 : 15, 'semibold', 'ink', 4)
-  } else {
-    const line2 = hero(w, v, small ? 22 : large ? 30 : 24)
-    text(w, line2[0], small ? 12 : 14, 'semibold', line2[1])
-    if (small) {
-      // 작은 위젯: 첫 구간 배지 + 탑승 정류장
+  if (small) {
+    // 작은 위젯: 카드 없이, 위젯 전체가 경로 화면(또는 카카오맵)으로
+    w.url = routeURL
+    text(w, `${R.DIR_LABEL[v.dir]} · 내 경로`, 12, 'semibold', 'accent')
+    w.addSpacer(2)
+    if (v.message || !v.mine) {
+      text(w, v.message || '앱에서 내 경로를 지정해 주세요', 13, 'semibold', 'ink', 4)
+    } else {
+      const line2 = hero(w, v, 22)
+      text(w, line2[0], 12, 'semibold', line2[1])
       const l = v.mine.plan.legs[0]
       if (l) {
         w.addSpacer(4)
@@ -225,27 +288,30 @@ function buildWidget (v, family) {
         row.addSpacer(4)
         text(row, l.from, 11, null, 'sub')
       }
-    } else {
-      w.addSpacer(large ? 8 : 5)
-      const legs = v.mine.plan.legs.slice(0, tall ? 8 : large ? 5 : 3)
-      legs.forEach((l, i) => { legRow(w, l); if (i < legs.length - 1) w.addSpacer(large ? 5 : 2) })
     }
-  }
-  if (large) {
-    w.addSpacer(tall ? 16 : 12)
-    weatherDetail(w, v.weather, tall)
-  }
-  w.addSpacer()
-  const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-  // 아래 줄: 조회 시각 + 새로고침 버튼. 버튼은 앱을 열지 않고 위젯만 다시 그린다
-  // (Scriptable addRefreshButton, iOS 17 이상. 버튼이 없는 옛 Scriptable 에서는 시각만)
-  const foot = w.addStack()
-  foot.centerAlignContent()
-  const canRefresh = typeof foot.addRefreshButton === 'function'
-  text(foot, `교통 ${hm(v.fetchedAt)}${wx} 조회${canRefresh || small ? '' : ' · 갱신은 iOS가 정해요'}`, 10, null, 'sub')
-  if (canRefresh) {
+    w.addSpacer()
+    const foot = w.addStack()
+    foot.centerAlignContent()
+    text(foot, `${hm(v.fetchedAt)} 조회`, 10, null, 'sub')
     foot.addSpacer()
-    foot.addRefreshButton(small ? '갱신' : '새로고침')
+    refreshButton(foot, '갱신')
+  } else {
+    w.url = appURL()
+    w.setPadding(medium ? 10 : 12, medium ? 10 : 12, medium ? 10 : 12, medium ? 10 : 12)
+    if (large) {
+      weatherRows(card(w, appURL('weather'), 10), v.weather, !tall)
+      w.addSpacer(8)
+    }
+    const hasButton = routeBody(card(w, routeURL, medium ? 8 : 10), v, family)
+    if (tall && v.weather && v.weather.ok) {
+      w.addSpacer(8)
+      weatherDetail(card(w, appURL('weather'), 10), v.weather, true)
+    }
+    w.addSpacer()
+    if (!medium || !hasButton) {
+      const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
+      text(w, `교통 ${hm(v.fetchedAt)}${wx} 조회${hasButton ? '' : ' · 갱신은 iOS가 정해요'}`, 10, null, 'sub')
+    }
   }
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)

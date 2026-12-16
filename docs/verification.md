@@ -261,3 +261,15 @@
 | 노선색 | 설계 | 서울 지하철 노선 공식색, 서울 버스 유형색(간선 파랑·지선 초록·광역 빨강·순환 노랑). 카카오 `vehicles[].type` 글자가 있으면 그것으로, 없으면 번호 규칙으로 추정. 색은 꾸밈이고 번호·이름 글자를 항상 함께 표시 | — |
 | 앱 화면 | 설계 | 경로를 맨 위로, 경로마다 큰 글자 "출발 → 도착"과 "N분 후", 구간은 노선·정류장·시각·실시간/추정 칸으로 나눔. 날씨는 그 아래 | — |
 | 실제 모양 | **기기 확인 필요** | 중간 위젯 높이에 3구간 + 버튼이 들어가는지, 카운트다운 칸 너비 | — |
+
+## 19. 카드·카드별 이동, 여러 버스 (0.6.0, 2026-12-16)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 스택별 누르기 | 공식 확인 | `WidgetStack.url` 문서: "This is only supported in medium and large widgets. Small widgets can only have a single tap target, which is specified by the url on the widget." (문서 문장은 "when the text is tapped" 로 되어 있으나 WidgetStack 항목) → 카드마다 다른 주소, 작은 위젯은 위젯 전체 하나 | https://scriptable.app/docs/reference/widgetstack/ |
+| 버튼과 카드 | 공식 확인 | "Interactive controls take precedence over a URL on the containing stack" → 경로 카드 안 새로고침 버튼은 버튼으로 동작 | 위 링크 |
+| 앱 구획 열기 | 설계 | 위젯 주소에 `section=weather|route` → 앱이 그 구획을 맨 위에(UITable 은 원하는 줄로 스크롤하는 기능이 없음) | https://scriptable.app/docs/reference/uitable/ |
+| 정류장의 모든 노선 | 공식 확인(이전 기록) | 서울: `getStationByUid` 도착 목록에 정류장 경유 노선 전체, 경기: `getBusStationViaRouteListv2` | 10절·11절 링크 |
+| 여러 버스 계산 | 설계 | 고른 버스들의 실시간 도착을 합쳐 걷는 시간 뒤 첫 차를 탐. 다른 버스의 다음 차는 `다음 ○○ HH:MM` 으로 표시. 이후 구간 소요시간은 그날 카카오 경로 기준(추정) | — |
+| 문서 규칙 | 사용자 결정 | CLAUDE.md 9장 "카드 중첩 금지" → "카드 한 겹, 카드 안에는 배지 같은 작은 표식만" | — |
+| 실제 모양 | **기기 확인 필요** | 중간·큰 위젯 높이, 카드 여백, 카드별 누르기 | — |
