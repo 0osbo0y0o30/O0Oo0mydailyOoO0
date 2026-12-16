@@ -281,3 +281,10 @@
 | 글자 없는 새로고침 | 공식 확인 | `WidgetStack.setAction(title, options)`: "Run a widget action when the stack is tapped. Uses the stack contents as the action's appearance on iOS or iPadOS 17 or later." title 은 접근성 이름. → 화살표 SF Symbol 하나만 담은 스택에 `setAction('새로고침', {id:'refresh'})`. 스크립트는 위젯에서 다시 실행되어 평소처럼 그린다. `setAction` 이 없는 버전은 `addRefreshButton('↻')`, 둘 다 없으면 "갱신은 iOS가 정해요" | https://scriptable.app/docs/reference/widgetstack |
 | 카카오맵 경로가 안 열림 | 원인 추정 + 공식 대안 | 지금까지는 응답의 `landingURL`(https 웹 주소 `map.kakao.com/link/by/traffic/…`)을 위젯 주소로 썼다. 기기에서 열리지 않았다는 보고 → 카카오맵 **앱** URL Scheme 으로 바꿈: `kakaomap://route?sp=위도,경도&ep=위도,경도&by=publictransit` (카카오맵 6.0.0+, 대중교통은 경유지 미지원). 좌표는 기기 설정의 집·회사, 주소는 저장하지 않음. 앱 화면의 "카카오맵에서 열기"도 같은 주소 | https://apis.map.kakao.com/ios_v2/docs/getting-started/urlscheme/ , landingURL: https://developers.kakao.com/docs/latest/ko/kakaomap/rest-api |
 | 다크 모드 구획 | 수정 | 위젯: 바탕 `#000000`, 카드 `#232326` + 1pt 테두리 `#48484A`. 앱: 경로 덩어리 `#26262B`, 구획 제목 띠 `#2F2D66`(보라 기운, 라이트는 `#E4E3F7`) | — |
+
+## 21. 같은 정류장 묶기, 카드 곡률 (0.6.2, 2026-12-16)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 번호가 나뉜 정류장 | 설계 | 공공 API 정류장 검색은 같은 이름의 여러 번호(arsId/stationId)와 좌표를 준다. 같은 자리인데 번호가 둘인 곳과 길 건너편이 모두 "같은 이름·가까운 거리"라 거리만으로는 구분할 수 없음 → **자동으로 묶지 않고** 이름이 같고 80m 안인 후보를 번호·거리·노선 방향(서울 `adirection`, 경기 `routeDestName`)과 함께 보여 주고 사용자가 고른다. 묶은 번호(최대 2곳)는 `extraStops` 로 기기에만 저장, 실시간 조회 때 도착정보를 합친다(기본 정류장 조회가 실패할 때만 오류) | 기존 §서울·경기 버스 API |
+| 카드 곡률 | 수정 | 위젯 바깥 여백 12→8, 카드 곡률 12→15 (위젯 모서리 약 22pt − 여백 8 ≈ 같은 중심 곡선). 기기 확인 필요 | — |

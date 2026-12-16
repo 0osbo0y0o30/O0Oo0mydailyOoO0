@@ -478,7 +478,7 @@ test('앱: 버스 구간에서 탈 버스를 여러 개 고른다 (정류장의 
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))
   assert.deepEqual(saved.routes.toWork.legs[0].names, ['5530', '9000'])
   assert.match(saved.routes.toWork.summary, /^5530·9000 → 2호선$/)
-  assert.match(tableText(e.out.table), /버스 · 앞정류장\n먼저 오는 차로 계산 · 누르면 버스 고르기\n5530 · 9000/)
+  assert.match(tableText(e.out.table), /버스 · 앞정류장\n먼저 오는 차로 계산 · 누르면 메뉴\n5530 · 9000/)
 })
 
 test('앱: 위젯 날씨 카드로 열면(section=weather) 날씨가 맨 위', async () => {
@@ -490,4 +490,13 @@ test('앱: 위젯 날씨 카드로 열면(section=weather) 날씨가 맨 위', a
   await d.run()
   assert.deepEqual(d.out.table.rows.filter(r => r.isHeader).map(r => r.cells[0].title).slice(0, 2), ['경로', '날씨'])
   assert.match(tableText(d.out.table), /경로 카드를 누르면\n[^\n]+\nMy Daily 경로 화면/)
+})
+
+test('위젯: 묶은 정류장(번호가 나뉜 곳)도 같이 조회해 먼저 오는 차로', async () => {
+  const legs = [{ ...MINE.legs[0], extraStops: [{ provider: 'seoul', id: '22003', name: '앞정류장', no: '22003' }] }, MINE.legs[1]]
+  const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: { ...MINE, legs } } }) })
+  await e.run()
+  const uids = e.out.requests.filter(r => r.url.includes('getStationByUid')).map(r => /arsId=(\d+)/.exec(r.url)[1]).sort()
+  assert.deepEqual(uids, ['22001', '22003'])
+  assert.match(widgetText(e.out.widget), /5530 앞정류장 \d\d:\d\d 실시간/)
 })

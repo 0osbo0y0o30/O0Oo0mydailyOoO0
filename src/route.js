@@ -4,7 +4,7 @@
 //   구간의 종류·탑승/하차 정류장 이름·노선 이름뿐이다(소요시간·좌표는 저장하지 않음).
 // - 데이터 종류를 항상 구분한다: 실시간(버스·지하철 도착 정보) / 추정(카카오 소요시간 기준) / 조회 불가.
 
-const { sameName, normRoute } = require('./transit/common')
+const { sameName, normRoute, distanceM } = require('./transit/common')
 const { legName } = require('./transit/kakao')
 const T = require('./time')
 
@@ -35,9 +35,15 @@ function cleanPinned (p) {
     if (!l || (l.type !== 'BUS' && l.type !== 'SUBWAY')) return null
     const leg = { type: l.type, from: str(l.from, 40), to: str(l.to, 40), names: Array.isArray(l.names) ? l.names.map(n => str(n, 20)).filter(Boolean).slice(0, 10) : [] }
     if (!leg.from) return null
-    const s = l.stop
-    if (l.type === 'BUS' && s && (s.provider === 'seoul' || s.provider === 'gg') && str(s.id, 20)) {
-      leg.stop = { provider: s.provider, id: str(s.id, 20), name: str(s.name, 40), no: str(s.no, 10) }
+    const okStop = s => s && (s.provider === 'seoul' || s.provider === 'gg') && str(s.id, 20)
+    const pick = s => ({ provider: s.provider, id: str(s.id, 20), name: str(s.name, 40), no: str(s.no, 10) })
+    if (l.type === 'BUS' && okStop(l.stop)) {
+      leg.stop = pick(l.stop)
+      // 한 정류장이 데이터에서 여러 번호로 나뉜 곳: 같이 조회할 정류장 (최대 2곳)
+      const seen = [leg.stop.provider + ':' + leg.stop.id]
+      const extra = (Array.isArray(l.extraStops) ? l.extraStops : []).filter(okStop).map(pick)
+        .filter(x => { const k = x.provider + ':' + x.id; if (seen.includes(k)) return false; seen.push(k); return true }).slice(0, 2)
+      if (extra.length) leg.extraStops = extra
     }
     legs.push(leg)
   }
@@ -226,6 +232,36 @@ function setLegNames (pinned, i, names) {
   return c
 }
 
+/** 버스 구간이 조회할 정류장들: 기본 정류장 + 같이 묶은 정류장 */
+function legStops (leg) {
+  return leg && leg.stop ? [leg.stop, ...(leg.extraStops || [])] : []
+}
+
+/** 버스 구간에 같이 조회할 정류장 지정 (빈 목록이면 묶음 해제) */
+function setLegStops (pinned, i, extraStops) {
+  const p = JSON.parse(JSON.stringify(pinned))
+  if (p.legs[i] && p.legs[i].type === 'BUS') p.legs[i].extraStops = extraStops || []
+  const c = cleanPinned(p)
+  if (c && pinned.summary) c.summary = pinned.summary
+  return c
+}
+
+/**
+ * 같은 정류장 후보: 검색 결과 중 기준 정류장과 이름이 같고 radiusM 안인 다른 번호들 (가까운 순).
+ * 길 건너편도 섞일 수 있어 자동으로 묶지 않고 사람이 고르게 한다.
+ * @param {Array<{provider,id,name,no,lat,lon}>} found
+ * @param {{provider,id,name}} base
+ */
+function sameStopCandidates (found, base, radiusM = 80) {
+  const me = (found || []).find(s => s.provider === base.provider && s.id === base.id)
+  const list = (found || []).filter(s => !(s.provider === base.provider && s.id === base.id) && sameName(s.name, base.name))
+    .map(s => ({ ...s, distance: me && Number.isFinite(me.lat) && Number.isFinite(s.lat) ? distanceM(me, s) : null }))
+  return {
+    located: !!me,
+    list: list.filter(s => s.distance == null ? !me : s.distance <= radiusM).sort((a, b) => (a.distance || 0) - (b.distance || 0))
+  }
+}
+
 // 노선 색 (서울 지하철 공식 노선색, 서울 버스 유형색). 색은 꾸밈일 뿐, 노선 이름 글자를 항상 같이 쓴다.
 const SUBWAY_COLORS = [
   [/^1호선/, '#0052A4'], [/^2호선/, '#00A84D'], [/^3호선/, '#EF7C1C'], [/^4호선/, '#00A5DE'], [/^5호선/, '#996CAC'],
@@ -303,4 +339,4 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }

@@ -208,8 +208,9 @@ function card (w, url, pad) {
   outer.backgroundColor = color('card')
   outer.borderColor = color('line')
   outer.borderWidth = 1
-  outer.cornerRadius = 12
-  outer.setPadding(pad, pad + 2, pad, pad + 2)
+  // 위젯 모서리(약 22pt)와 같은 중심의 곡선이 되도록: 카드 곡률 ≈ 위젯 곡률 − 바깥 여백(8)
+  outer.cornerRadius = 15
+  outer.setPadding(pad, pad + 4, pad, pad + 4)
   if (url) outer.url = url
   const inner = outer.addStack()
   inner.layoutVertically()
@@ -236,9 +237,10 @@ function refreshIcon (parent) {
 }
 
 /** 맨 아래 줄: 왼쪽 조회 시각, 오른쪽 아래 새로고침 아이콘 */
-function footer (w, label) {
+function footer (w, label, inset = 0) {
   const f = w.addStack()
   f.bottomAlignContent()
+  if (inset) f.setPadding(0, inset, 0, inset - 2)
   const t = f.addStack()
   f.addSpacer()
   const ok = refreshIcon(f)
@@ -318,7 +320,7 @@ function buildWidget (v, family) {
     footer(w, `${hm(v.fetchedAt)} 조회`)
   } else {
     w.url = appURL()
-    w.setPadding(medium ? 8 : 12, medium ? 10 : 12, medium ? 6 : 10, medium ? 10 : 12)
+    w.setPadding(8, 8, medium ? 6 : 8, 8)
     if (large) {
       weatherRows(card(w, appURL('weather'), 10), v.weather, !tall)
       w.addSpacer(8)
@@ -330,7 +332,7 @@ function buildWidget (v, family) {
     }
     w.addSpacer()
     const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`)
+    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6)
   }
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)

@@ -1,4 +1,4 @@
-// My Daily 0.6.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.6.2 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -149,7 +149,7 @@ async function currentLocation (timeoutS = 6) {
 }
 
 /** 서울·경기 정류장 동시 검색 → 가까운 순 (near 가 있으면) */
-async function searchBusStops (store, name, near) {
+async function searchBusStops (store, name, near, limit = 20) {
   const key = needKey()
   const guard = quotaGuard(store, new Date())
   const errors = []
@@ -169,7 +169,7 @@ async function searchBusStops (store, name, near) {
   guard.save()
   const all = [...a, ...b].map(s => ({ ...s, distance: near ? distanceM(near, s) : null }))
   if (near) all.sort((x, y) => (x.distance == null ? 1e12 : x.distance) - (y.distance == null ? 1e12 : y.distance))
-  return { stops: all.slice(0, 20), errors }
+  return { stops: all.slice(0, limit), errors }
 }
 
 /** 키 연결 테스트 → [{ label, ok, message }] */
@@ -333,25 +333,30 @@ function createSession (store, timeoutS = 12) {
         const stop = (saved && saved.stop) || await findBusStop(leg.stops[0], leg.start)
         if (!stop) throw new Error('정류장을 찾지 못함')
         const names = saved && saved.names.length ? saved.names : leg.vehicles.map(v => v.name)
+        // 한 정류장이 여러 번호로 나뉜 곳은 묶은 정류장도 같이 조회해 합친다 (기본 정류장 실패 시에만 오류)
+        const extra = saved && saved.stop ? (saved.extraStops || []) : []
         const b = await busArrivals(stop)
-        return { ok: true, times: R.busTimes(b.arrivals, names, b.fetchedAt), names }
+        const more = await Promise.all(extra.map(x => busArrivals(x).catch(() => null)))
+        const times = [b, ...more.filter(Boolean)].flatMap(x => R.busTimes(x.arrivals, names, x.fetchedAt)).sort((x, y) => x.at - y.at)
+        return { ok: true, times, names }
       } catch (e) {
         return { ok: false, times: [], error: clean(e), names: saved && saved.type === 'BUS' ? saved.names : null }
       }
     }))
   }
 
-  /** 정류장을 지나는 모든 노선 이름 (서울: 도착 정보 목록, 경기: 경유 노선 목록) */
-  function stopRoutes (stop) {
+  /** 정류장을 지나는 모든 노선 [{route, dest}] (서울: 도착 정보 목록, 경기: 경유 노선 목록) */
+  function stopRouteInfo (stop) {
     return once('routes:' + stop.provider + ':' + stop.id, async () => {
       if (!keys.dataGoKr) throw new Error('공공데이터포털 키 없음')
-      if (stop.provider === 'seoul') return (await busArrivals(stop)).arrivals.map(a => a.route)
+      if (stop.provider === 'seoul') return (await busArrivals(stop)).arrivals.map(a => ({ route: a.route, dest: a.dest }))
       guard.take('ggBus')
-      return B.parseGgRoutes(await http(B.ggRoutesUrl(keys.dataGoKr, stop.id), { timeoutS })).map(r => r.route)
+      return B.parseGgRoutes(await http(B.ggRoutesUrl(keys.dataGoKr, stop.id), { timeoutS }))
     })
   }
+  const stopRoutes = async stop => (await stopRouteInfo(stop)).map(r => r.route)
 
-  return { keys, routes, findBusStop, legRealtime, stopRoutes, save: () => guard.save(), usage: () => guard.usage() }
+  return { keys, routes, findBusStop, legRealtime, stopRoutes, stopRouteInfo, save: () => guard.save(), usage: () => guard.usage() }
 }
 
 /** 방향별 출발·도착 장소 */
@@ -413,15 +418,33 @@ async function pinRoute (store, route) {
   return { pinned: R.cleanPinned(pinned), unresolved }
 }
 
-/** 내 경로 버스 구간에서 고를 수 있는 노선: 정류장을 지나는 모든 노선 (이름 순, 중복 없이) */
-async function stopRouteNames (store, stop) {
+/** 내 경로 버스 구간에서 고를 수 있는 노선: 정류장(여러 곳이면 모두)을 지나는 모든 노선 (이름 순, 중복 없이) */
+async function stopRouteNames (store, stops) {
+  const list = (Array.isArray(stops) ? stops : [stops]).filter(Boolean)
   const ses = createSession(store, 10)
   try {
-    const names = await ses.stopRoutes(stop)
-    return [...new Set(names.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }))
+    const got = await Promise.all(list.map((s, i) => ses.stopRoutes(s).catch(e => { if (i === 0) throw e; return [] })))
+    return [...new Set(got.flat().filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }))
   } finally {
     ses.save()
   }
+}
+
+/**
+ * 같은 정류장 후보 (한 정류장이 데이터에서 여러 번호로 나뉜 곳).
+ * 기준 정류장 이름으로 검색 → 이름이 같고 가까운(80m) 다른 번호들 + 각 정류장의 노선·방향.
+ * @returns {Promise<{ located, list:[{provider,id,name,no,region,distance,routes:[{route,dest}]}], errors }>}
+ */
+async function sameStopCandidates (store, stop, radiusM = 80) {
+  const r = await searchBusStops(store, stop.name, null, 300)
+  const c = R.sameStopCandidates(r.stops, stop, radiusM)
+  const ses = createSession(store, 10)
+  try {
+    await Promise.all(c.list.slice(0, 5).map(async s => {
+      try { s.routes = await ses.stopRouteInfo(s) } catch (e) { s.routes = null }
+    }))
+  } finally { ses.save() }
+  return { located: c.located, list: c.list.slice(0, 5), errors: r.errors }
 }
 
 /**
@@ -486,7 +509,7 @@ async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.n
   }
 }
 
-module.exports = { stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+module.exports = { sameStopCandidates, stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
 
   },
   "holidays": function (module, exports, require) {
@@ -932,7 +955,7 @@ module.exports = { parseCoordinates, firstUrl, mercatorToWgs84, kakaoRouteURL }
 //   구간의 종류·탑승/하차 정류장 이름·노선 이름뿐이다(소요시간·좌표는 저장하지 않음).
 // - 데이터 종류를 항상 구분한다: 실시간(버스·지하철 도착 정보) / 추정(카카오 소요시간 기준) / 조회 불가.
 
-const { sameName, normRoute } = require('./transit/common')
+const { sameName, normRoute, distanceM } = require('./transit/common')
 const { legName } = require('./transit/kakao')
 const T = require('./time')
 
@@ -963,9 +986,15 @@ function cleanPinned (p) {
     if (!l || (l.type !== 'BUS' && l.type !== 'SUBWAY')) return null
     const leg = { type: l.type, from: str(l.from, 40), to: str(l.to, 40), names: Array.isArray(l.names) ? l.names.map(n => str(n, 20)).filter(Boolean).slice(0, 10) : [] }
     if (!leg.from) return null
-    const s = l.stop
-    if (l.type === 'BUS' && s && (s.provider === 'seoul' || s.provider === 'gg') && str(s.id, 20)) {
-      leg.stop = { provider: s.provider, id: str(s.id, 20), name: str(s.name, 40), no: str(s.no, 10) }
+    const okStop = s => s && (s.provider === 'seoul' || s.provider === 'gg') && str(s.id, 20)
+    const pick = s => ({ provider: s.provider, id: str(s.id, 20), name: str(s.name, 40), no: str(s.no, 10) })
+    if (l.type === 'BUS' && okStop(l.stop)) {
+      leg.stop = pick(l.stop)
+      // 한 정류장이 데이터에서 여러 번호로 나뉜 곳: 같이 조회할 정류장 (최대 2곳)
+      const seen = [leg.stop.provider + ':' + leg.stop.id]
+      const extra = (Array.isArray(l.extraStops) ? l.extraStops : []).filter(okStop).map(pick)
+        .filter(x => { const k = x.provider + ':' + x.id; if (seen.includes(k)) return false; seen.push(k); return true }).slice(0, 2)
+      if (extra.length) leg.extraStops = extra
     }
     legs.push(leg)
   }
@@ -1154,6 +1183,36 @@ function setLegNames (pinned, i, names) {
   return c
 }
 
+/** 버스 구간이 조회할 정류장들: 기본 정류장 + 같이 묶은 정류장 */
+function legStops (leg) {
+  return leg && leg.stop ? [leg.stop, ...(leg.extraStops || [])] : []
+}
+
+/** 버스 구간에 같이 조회할 정류장 지정 (빈 목록이면 묶음 해제) */
+function setLegStops (pinned, i, extraStops) {
+  const p = JSON.parse(JSON.stringify(pinned))
+  if (p.legs[i] && p.legs[i].type === 'BUS') p.legs[i].extraStops = extraStops || []
+  const c = cleanPinned(p)
+  if (c && pinned.summary) c.summary = pinned.summary
+  return c
+}
+
+/**
+ * 같은 정류장 후보: 검색 결과 중 기준 정류장과 이름이 같고 radiusM 안인 다른 번호들 (가까운 순).
+ * 길 건너편도 섞일 수 있어 자동으로 묶지 않고 사람이 고르게 한다.
+ * @param {Array<{provider,id,name,no,lat,lon}>} found
+ * @param {{provider,id,name}} base
+ */
+function sameStopCandidates (found, base, radiusM = 80) {
+  const me = (found || []).find(s => s.provider === base.provider && s.id === base.id)
+  const list = (found || []).filter(s => !(s.provider === base.provider && s.id === base.id) && sameName(s.name, base.name))
+    .map(s => ({ ...s, distance: me && Number.isFinite(me.lat) && Number.isFinite(s.lat) ? distanceM(me, s) : null }))
+  return {
+    located: !!me,
+    list: list.filter(s => s.distance == null ? !me : s.distance <= radiusM).sort((a, b) => (a.distance || 0) - (b.distance || 0))
+  }
+}
+
 // 노선 색 (서울 지하철 공식 노선색, 서울 버스 유형색). 색은 꾸밈일 뿐, 노선 이름 글자를 항상 같이 쓴다.
 const SUBWAY_COLORS = [
   [/^1호선/, '#0052A4'], [/^2호선/, '#00A84D'], [/^3호선/, '#EF7C1C'], [/^4호선/, '#00A5DE'], [/^5호선/, '#996CAC'],
@@ -1231,7 +1290,7 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
 
   },
   "secrets": function (module, exports, require) {
@@ -2210,10 +2269,11 @@ async function keyMenu (env, name) {
  * 후보: 지금 고른 것 + 카카오 경로에 나온 같은 정류장 버스 + 정류장을 지나는 모든 노선
  * @returns {Promise<string[]|null>} 취소하면 null
  */
-async function pickBuses (env, from, stop, current, kakaoNames) {
+async function pickBuses (env, from, stops, current, kakaoNames) {
   let stopNames = []
   let err = null
-  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stop) } catch (e) { err = Sec.safeMessage(e) } }
+  const stop = stops[0]
+  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stops) } catch (e) { err = Sec.safeMessage(e) } }
   const all = []
   for (const n of [...current, ...kakaoNames, ...stopNames]) if (n && !all.includes(n)) all.push(n)
   const sel = new Set(current)
@@ -2231,6 +2291,43 @@ async function pickBuses (env, from, stop, current, kakaoNames) {
     const n = all[i - 1]
     if (sel.has(n)) sel.delete(n)
     else sel.add(n)
+  }
+}
+
+/** 내 경로 버스 구간 메뉴: 탈 버스 고르기 / 같은 정류장 묶기 / 묶음 해제 */
+async function busLegMenu (env, state, i) {
+  const leg = env.settings().routes[state.dir].legs[i]
+  const extra = leg.extraStops || []
+  const opts = ['탈 버스 고르기']
+  if (leg.stop) opts.push('같은 정류장 묶기 (번호가 나뉜 곳)')
+  if (extra.length) opts.push('묶은 정류장 풀기')
+  const no = s => s.no ? ` (${s.no})` : ''
+  const msg = leg.stop ? `조회하는 정류장: ${R.legStops(leg).map(s => s.name + no(s)).join(', ')}` : '정류장을 찾지 못한 구간이에요'
+  const k = await K.choose(`버스 · ${leg.from}`, opts, msg)
+  if (k < 0) return
+  const save = fn => { const n = env.settings(); n.routes[state.dir] = fn(n.routes[state.dir]); env.saveSettings(n) }
+  if (opts[k] === '탈 버스 고르기') {
+    const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
+    const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
+    if (names) save(p => R.setLegNames(p, i, names))
+  } else if (opts[k] === '묶은 정류장 풀기') {
+    save(p => R.setLegStops(p, i, []))
+    await K.notice('풀었어요', `이제 ${leg.stop.name}${no(leg.stop)} 만 조회해요.`)
+  } else {
+    let r
+    try { r = await F.sameStopCandidates(env.store, leg.stop) } catch (e) { await K.notice('찾지 못했어요', Sec.safeMessage(e)); return }
+    const cand = r.list.filter(s => !extra.some(x => x.provider === s.provider && x.id === s.id))
+    if (!cand.length) {
+      await K.notice('묶을 정류장이 없어요', `"${leg.stop.name}" 과 이름이 같은 다른 번호가 80m 안에 없어요.` + (r.errors.length ? `\n(${r.errors.join(', ')})` : ''))
+      return
+    }
+    const routesText = s => !s.routes ? '노선 조회 실패' : s.routes.slice(0, 4).map(x => x.route + (x.dest ? `→${x.dest}` : '')).join(', ') + (s.routes.length > 4 ? ` 외 ${s.routes.length - 4}` : '')
+    const j = await K.choose('같은 정류장 고르기', cand.map(s => `${s.name}${no(s)}${s.distance != null ? ' · ' + Math.round(s.distance) + 'm' : ''} — ${routesText(s)}`),
+      `지금 정류장: ${leg.stop.name}${no(leg.stop)}\n길 건너편도 같은 이름이라 섞여 나와요. 노선 방향(→)이 지금 정류장과 같은지, 카카오맵의 정류장 번호와 같은지 확인하고 고르세요.`)
+    if (j < 0) return
+    const s = cand[j]
+    save(p => R.setLegStops(p, i, [...extra, { provider: s.provider, id: s.id, name: s.name, no: s.no }]))
+    await K.notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 오는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.`)
   }
 }
 
@@ -2258,7 +2355,7 @@ async function pin (env, dir, route, allRoutes) {
     if (leg.type !== 'BUS') continue
     const kakao = R.busCandidates(allRoutes || [route], leg.from, leg.to)
     if (!leg.stop && kakao.length <= leg.names.length) continue
-    const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
+    const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
     if (names) saved = R.setLegNames(saved, i, names)
   }
   const s = env.settings()
@@ -2411,16 +2508,10 @@ function render (env, table, state) {
   if (pinned) {
     pinned.legs.forEach((leg, i) => {
       if (leg.type !== 'BUS') return
-      K.kv(table, `버스 · ${leg.from}`, leg.names.join(' · ') || '–', {
-        note: leg.names.length > 1 ? '먼저 오는 차로 계산 · 누르면 버스 고르기' : '누르면 이 정류장에서 탈 버스 추가',
-        onSelect: run(async () => {
-          const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
-          const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
-          if (!names) return
-          const n = env.settings()
-          n.routes[state.dir] = R.setLegNames(n.routes[state.dir], i, names)
-          env.saveSettings(n)
-        })
+      const extra = (leg.extraStops || []).length
+      K.kv(table, `버스 · ${leg.from}${extra ? ` (+${extra}곳)` : ''}`, leg.names.join(' · ') || '–', {
+        note: (leg.names.length > 1 ? '먼저 오는 차로 계산' : '탈 버스 추가') + (extra ? ' · 묶은 정류장도 같이 조회' : '') + ' · 누르면 메뉴',
+        onSelect: run(async () => busLegMenu(env, state, i))
       })
     })
   }
@@ -2866,8 +2957,9 @@ function card (w, url, pad) {
   outer.backgroundColor = color('card')
   outer.borderColor = color('line')
   outer.borderWidth = 1
-  outer.cornerRadius = 12
-  outer.setPadding(pad, pad + 2, pad, pad + 2)
+  // 위젯 모서리(약 22pt)와 같은 중심의 곡선이 되도록: 카드 곡률 ≈ 위젯 곡률 − 바깥 여백(8)
+  outer.cornerRadius = 15
+  outer.setPadding(pad, pad + 4, pad, pad + 4)
   if (url) outer.url = url
   const inner = outer.addStack()
   inner.layoutVertically()
@@ -2894,9 +2986,10 @@ function refreshIcon (parent) {
 }
 
 /** 맨 아래 줄: 왼쪽 조회 시각, 오른쪽 아래 새로고침 아이콘 */
-function footer (w, label) {
+function footer (w, label, inset = 0) {
   const f = w.addStack()
   f.bottomAlignContent()
+  if (inset) f.setPadding(0, inset, 0, inset - 2)
   const t = f.addStack()
   f.addSpacer()
   const ok = refreshIcon(f)
@@ -2976,7 +3069,7 @@ function buildWidget (v, family) {
     footer(w, `${hm(v.fetchedAt)} 조회`)
   } else {
     w.url = appURL()
-    w.setPadding(medium ? 8 : 12, medium ? 10 : 12, medium ? 6 : 10, medium ? 10 : 12)
+    w.setPadding(8, 8, medium ? 6 : 8, 8)
     if (large) {
       weatherRows(card(w, appURL('weather'), 10), v.weather, !tall)
       w.addSpacer(8)
@@ -2988,7 +3081,7 @@ function buildWidget (v, family) {
     }
     w.addSpacer()
     const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`)
+    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6)
   }
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)

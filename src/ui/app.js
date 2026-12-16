@@ -132,10 +132,11 @@ async function keyMenu (env, name) {
  * 후보: 지금 고른 것 + 카카오 경로에 나온 같은 정류장 버스 + 정류장을 지나는 모든 노선
  * @returns {Promise<string[]|null>} 취소하면 null
  */
-async function pickBuses (env, from, stop, current, kakaoNames) {
+async function pickBuses (env, from, stops, current, kakaoNames) {
   let stopNames = []
   let err = null
-  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stop) } catch (e) { err = Sec.safeMessage(e) } }
+  const stop = stops[0]
+  if (stop) { try { stopNames = await F.stopRouteNames(env.store, stops) } catch (e) { err = Sec.safeMessage(e) } }
   const all = []
   for (const n of [...current, ...kakaoNames, ...stopNames]) if (n && !all.includes(n)) all.push(n)
   const sel = new Set(current)
@@ -153,6 +154,43 @@ async function pickBuses (env, from, stop, current, kakaoNames) {
     const n = all[i - 1]
     if (sel.has(n)) sel.delete(n)
     else sel.add(n)
+  }
+}
+
+/** 내 경로 버스 구간 메뉴: 탈 버스 고르기 / 같은 정류장 묶기 / 묶음 해제 */
+async function busLegMenu (env, state, i) {
+  const leg = env.settings().routes[state.dir].legs[i]
+  const extra = leg.extraStops || []
+  const opts = ['탈 버스 고르기']
+  if (leg.stop) opts.push('같은 정류장 묶기 (번호가 나뉜 곳)')
+  if (extra.length) opts.push('묶은 정류장 풀기')
+  const no = s => s.no ? ` (${s.no})` : ''
+  const msg = leg.stop ? `조회하는 정류장: ${R.legStops(leg).map(s => s.name + no(s)).join(', ')}` : '정류장을 찾지 못한 구간이에요'
+  const k = await K.choose(`버스 · ${leg.from}`, opts, msg)
+  if (k < 0) return
+  const save = fn => { const n = env.settings(); n.routes[state.dir] = fn(n.routes[state.dir]); env.saveSettings(n) }
+  if (opts[k] === '탈 버스 고르기') {
+    const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
+    const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
+    if (names) save(p => R.setLegNames(p, i, names))
+  } else if (opts[k] === '묶은 정류장 풀기') {
+    save(p => R.setLegStops(p, i, []))
+    await K.notice('풀었어요', `이제 ${leg.stop.name}${no(leg.stop)} 만 조회해요.`)
+  } else {
+    let r
+    try { r = await F.sameStopCandidates(env.store, leg.stop) } catch (e) { await K.notice('찾지 못했어요', Sec.safeMessage(e)); return }
+    const cand = r.list.filter(s => !extra.some(x => x.provider === s.provider && x.id === s.id))
+    if (!cand.length) {
+      await K.notice('묶을 정류장이 없어요', `"${leg.stop.name}" 과 이름이 같은 다른 번호가 80m 안에 없어요.` + (r.errors.length ? `\n(${r.errors.join(', ')})` : ''))
+      return
+    }
+    const routesText = s => !s.routes ? '노선 조회 실패' : s.routes.slice(0, 4).map(x => x.route + (x.dest ? `→${x.dest}` : '')).join(', ') + (s.routes.length > 4 ? ` 외 ${s.routes.length - 4}` : '')
+    const j = await K.choose('같은 정류장 고르기', cand.map(s => `${s.name}${no(s)}${s.distance != null ? ' · ' + Math.round(s.distance) + 'm' : ''} — ${routesText(s)}`),
+      `지금 정류장: ${leg.stop.name}${no(leg.stop)}\n길 건너편도 같은 이름이라 섞여 나와요. 노선 방향(→)이 지금 정류장과 같은지, 카카오맵의 정류장 번호와 같은지 확인하고 고르세요.`)
+    if (j < 0) return
+    const s = cand[j]
+    save(p => R.setLegStops(p, i, [...extra, { provider: s.provider, id: s.id, name: s.name, no: s.no }]))
+    await K.notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 오는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.`)
   }
 }
 
@@ -180,7 +218,7 @@ async function pin (env, dir, route, allRoutes) {
     if (leg.type !== 'BUS') continue
     const kakao = R.busCandidates(allRoutes || [route], leg.from, leg.to)
     if (!leg.stop && kakao.length <= leg.names.length) continue
-    const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
+    const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
     if (names) saved = R.setLegNames(saved, i, names)
   }
   const s = env.settings()
@@ -333,16 +371,10 @@ function render (env, table, state) {
   if (pinned) {
     pinned.legs.forEach((leg, i) => {
       if (leg.type !== 'BUS') return
-      K.kv(table, `버스 · ${leg.from}`, leg.names.join(' · ') || '–', {
-        note: leg.names.length > 1 ? '먼저 오는 차로 계산 · 누르면 버스 고르기' : '누르면 이 정류장에서 탈 버스 추가',
-        onSelect: run(async () => {
-          const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
-          const names = await pickBuses(env, leg.from, leg.stop, leg.names, kakao)
-          if (!names) return
-          const n = env.settings()
-          n.routes[state.dir] = R.setLegNames(n.routes[state.dir], i, names)
-          env.saveSettings(n)
-        })
+      const extra = (leg.extraStops || []).length
+      K.kv(table, `버스 · ${leg.from}${extra ? ` (+${extra}곳)` : ''}`, leg.names.join(' · ') || '–', {
+        note: (leg.names.length > 1 ? '먼저 오는 차로 계산' : '탈 버스 추가') + (extra ? ' · 묶은 정류장도 같이 조회' : '') + ' · 누르면 메뉴',
+        onSelect: run(async () => busLegMenu(env, state, i))
       })
     })
   }

@@ -96,7 +96,7 @@ async function currentLocation (timeoutS = 6) {
 }
 
 /** 서울·경기 정류장 동시 검색 → 가까운 순 (near 가 있으면) */
-async function searchBusStops (store, name, near) {
+async function searchBusStops (store, name, near, limit = 20) {
   const key = needKey()
   const guard = quotaGuard(store, new Date())
   const errors = []
@@ -116,7 +116,7 @@ async function searchBusStops (store, name, near) {
   guard.save()
   const all = [...a, ...b].map(s => ({ ...s, distance: near ? distanceM(near, s) : null }))
   if (near) all.sort((x, y) => (x.distance == null ? 1e12 : x.distance) - (y.distance == null ? 1e12 : y.distance))
-  return { stops: all.slice(0, 20), errors }
+  return { stops: all.slice(0, limit), errors }
 }
 
 /** 키 연결 테스트 → [{ label, ok, message }] */
@@ -280,25 +280,30 @@ function createSession (store, timeoutS = 12) {
         const stop = (saved && saved.stop) || await findBusStop(leg.stops[0], leg.start)
         if (!stop) throw new Error('정류장을 찾지 못함')
         const names = saved && saved.names.length ? saved.names : leg.vehicles.map(v => v.name)
+        // 한 정류장이 여러 번호로 나뉜 곳은 묶은 정류장도 같이 조회해 합친다 (기본 정류장 실패 시에만 오류)
+        const extra = saved && saved.stop ? (saved.extraStops || []) : []
         const b = await busArrivals(stop)
-        return { ok: true, times: R.busTimes(b.arrivals, names, b.fetchedAt), names }
+        const more = await Promise.all(extra.map(x => busArrivals(x).catch(() => null)))
+        const times = [b, ...more.filter(Boolean)].flatMap(x => R.busTimes(x.arrivals, names, x.fetchedAt)).sort((x, y) => x.at - y.at)
+        return { ok: true, times, names }
       } catch (e) {
         return { ok: false, times: [], error: clean(e), names: saved && saved.type === 'BUS' ? saved.names : null }
       }
     }))
   }
 
-  /** 정류장을 지나는 모든 노선 이름 (서울: 도착 정보 목록, 경기: 경유 노선 목록) */
-  function stopRoutes (stop) {
+  /** 정류장을 지나는 모든 노선 [{route, dest}] (서울: 도착 정보 목록, 경기: 경유 노선 목록) */
+  function stopRouteInfo (stop) {
     return once('routes:' + stop.provider + ':' + stop.id, async () => {
       if (!keys.dataGoKr) throw new Error('공공데이터포털 키 없음')
-      if (stop.provider === 'seoul') return (await busArrivals(stop)).arrivals.map(a => a.route)
+      if (stop.provider === 'seoul') return (await busArrivals(stop)).arrivals.map(a => ({ route: a.route, dest: a.dest }))
       guard.take('ggBus')
-      return B.parseGgRoutes(await http(B.ggRoutesUrl(keys.dataGoKr, stop.id), { timeoutS })).map(r => r.route)
+      return B.parseGgRoutes(await http(B.ggRoutesUrl(keys.dataGoKr, stop.id), { timeoutS }))
     })
   }
+  const stopRoutes = async stop => (await stopRouteInfo(stop)).map(r => r.route)
 
-  return { keys, routes, findBusStop, legRealtime, stopRoutes, save: () => guard.save(), usage: () => guard.usage() }
+  return { keys, routes, findBusStop, legRealtime, stopRoutes, stopRouteInfo, save: () => guard.save(), usage: () => guard.usage() }
 }
 
 /** 방향별 출발·도착 장소 */
@@ -360,15 +365,33 @@ async function pinRoute (store, route) {
   return { pinned: R.cleanPinned(pinned), unresolved }
 }
 
-/** 내 경로 버스 구간에서 고를 수 있는 노선: 정류장을 지나는 모든 노선 (이름 순, 중복 없이) */
-async function stopRouteNames (store, stop) {
+/** 내 경로 버스 구간에서 고를 수 있는 노선: 정류장(여러 곳이면 모두)을 지나는 모든 노선 (이름 순, 중복 없이) */
+async function stopRouteNames (store, stops) {
+  const list = (Array.isArray(stops) ? stops : [stops]).filter(Boolean)
   const ses = createSession(store, 10)
   try {
-    const names = await ses.stopRoutes(stop)
-    return [...new Set(names.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }))
+    const got = await Promise.all(list.map((s, i) => ses.stopRoutes(s).catch(e => { if (i === 0) throw e; return [] })))
+    return [...new Set(got.flat().filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }))
   } finally {
     ses.save()
   }
+}
+
+/**
+ * 같은 정류장 후보 (한 정류장이 데이터에서 여러 번호로 나뉜 곳).
+ * 기준 정류장 이름으로 검색 → 이름이 같고 가까운(80m) 다른 번호들 + 각 정류장의 노선·방향.
+ * @returns {Promise<{ located, list:[{provider,id,name,no,region,distance,routes:[{route,dest}]}], errors }>}
+ */
+async function sameStopCandidates (store, stop, radiusM = 80) {
+  const r = await searchBusStops(store, stop.name, null, 300)
+  const c = R.sameStopCandidates(r.stops, stop, radiusM)
+  const ses = createSession(store, 10)
+  try {
+    await Promise.all(c.list.slice(0, 5).map(async s => {
+      try { s.routes = await ses.stopRouteInfo(s) } catch (e) { s.routes = null }
+    }))
+  } finally { ses.save() }
+  return { located: c.located, list: c.list.slice(0, 5), errors: r.errors }
 }
 
 /**
@@ -433,4 +456,4 @@ async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.n
   }
 }
 
-module.exports = { stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+module.exports = { sameStopCandidates, stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
