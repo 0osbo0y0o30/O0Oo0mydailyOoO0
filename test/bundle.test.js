@@ -700,7 +700,7 @@ test('한 번 정한 뒤 고치기: 직접 넣은 버스 빼기·지우기, 묶�
   await e.run()
   assert.deepEqual(saved().legs[0].names, ['5530'])
   assert.ok(e.out.web.pages.some(p => p.includes('버스 빼기: 7777') && p.includes('묶음 풀기: 앞정류장 (22002)')))
-  assert.ok(e.out.web.pages.some(p => p.includes('22001+22002 (2곳 묶음)')))
+  assert.ok(e.out.web.pages.some(p => p.includes('22001+22002 묶음 · 앞정류장')))
   // 버스가 하나면 "버스 빼기" 없음 → 4번이 묶음 풀기
   e = makeEnv({ mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['bus:0', 'sheet:3', 'sheet:0'] })
   await e.run()
