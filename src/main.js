@@ -24,11 +24,15 @@ const R = require('./route')
 const Q = require('./transit/quota')
 const { skipReasonOf } = require('./holidays')
 const { seoulDateKey } = require('./time')
+const Sec = require('./secrets')
+
+// 단축어 실행은 시간·메모리 제한이 있으므로 요청마다 짧게 (카카오 1번 + 실시간 동시 → 약 15초 안)
+const SHORTCUT_TIMEOUT_S = 7
 
 /** 경로 조회 → 알림. 방향마다 같은 identifier 라 새 알림이 이전 알림을 바꿔 쓴다 */
-async function sendRouteAlert (store, dir) {
+async function sendRouteAlert (store, dir, timeoutS = 12) {
   const settings = store.loadSettings()
-  const res = await F.evaluate({ store, settings, dir, detail: 'main' })
+  const res = await F.evaluate({ store, settings, dir, detail: 'main', timeoutS })
   const msg = R.buildMessage({
     dir,
     nowMs: res.fetchedAt,
@@ -37,16 +41,20 @@ async function sendRouteAlert (store, dir) {
     others: res.list.slice(1),
     mineMissing: res.mineMissing
   })
+  await notify(dir, msg.title, msg.body)
+  return msg
+}
+
+async function notify (dir, title, body) {
   const id = 'mydaily.route.' + dir
   const n = new Notification()
   n.identifier = id
   n.threadIdentifier = id
-  n.title = msg.title
-  n.body = msg.body
+  n.title = title
+  n.body = body
   const base = URLScheme.forRunningScript()
   n.openURL = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + dir
   await n.schedule()
-  return msg
 }
 
 async function widgetView (store, dir) {
@@ -94,6 +102,8 @@ async function run (ctx) {
   }
 
   if (config.runsInApp) {
+    // 공휴일 목록은 앱에서만 갱신 (단축어 실행은 가볍게)
+    F.loadHolidays({ store, now: new Date(), allowFetch: true }).catch(() => null)
     await runApp({
       ...env,
       sendNow: d => sendRouteAlert(store, d),
@@ -102,18 +112,25 @@ async function run (ctx) {
     return
   }
 
-  // 단축어·자동화·Siri
-  const now = new Date()
-  if (store.loadSettings().skipHolidays && !input.force) {
-    const extra = await F.loadHolidays({ store, now, allowFetch: true }).catch(() => null)
-    const why = skipReasonOf(seoulDateKey(now), extra)
-    if (why) {
-      Script.setShortcutOutput(`오늘은 쉬는 날(${why})이라 알림을 보내지 않았어요`)
-      return
+  // 단축어·자동화·Siri — 화면(알림창 등)을 절대 띄우지 않고, 짧게 끝내고, 오류도 알림으로
+  try {
+    const now = new Date()
+    if (store.loadSettings().skipHolidays && !input.force) {
+      // 네트워크 없이: 앱에서 받아 둔 공휴일 목록 또는 기본 목록
+      const extra = await F.loadHolidays({ store, now, allowFetch: false }).catch(() => null)
+      const why = skipReasonOf(seoulDateKey(now), extra)
+      if (why) {
+        Script.setShortcutOutput(`오늘은 쉬는 날(${why})이라 알림을 보내지 않았어요`)
+        return
+      }
     }
+    const msg = await sendRouteAlert(store, dir, SHORTCUT_TIMEOUT_S)
+    Script.setShortcutOutput(msg.title + '\n' + msg.body)
+  } catch (e) {
+    const m = 'My Daily 실행 오류 (' + Sec.safeMessage(e).replace(/^Error:\s*/, '') + ')'
+    try { await notify(dir, R.DIR_LABEL[dir] + ' 경로', m) } catch (e2) { /* 알림도 실패 */ }
+    Script.setShortcutOutput(m)
   }
-  const msg = await sendRouteAlert(store, dir)
-  Script.setShortcutOutput(msg.title + '\n' + msg.body)
 }
 
 module.exports = { run, sendRouteAlert, widgetView }

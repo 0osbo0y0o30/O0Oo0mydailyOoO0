@@ -34,7 +34,7 @@ function withTimeout (promise, seconds, message) {
 }
 
 /** 요청 하나 → JSON. 오류는 키가 지워진 한국어 문구 */
-async function http (url, { headers, timeoutS = 10 } = {}) {
+async function http (url, { headers, timeoutS = 10, prepare } = {}) {
   const req = new Request(url)
   req.timeoutInterval = timeoutS
   if (headers) req.headers = headers
@@ -45,6 +45,7 @@ async function http (url, { headers, timeoutS = 10 } = {}) {
     throw new Error(Sec.safeMessage(e).replace(/^Error:\s*/, '') || '네트워크 오류')
   }
   const status = req.response && req.response.statusCode
+  if (prepare && typeof text === 'string') text = prepare(text)
   let json = null
   try { json = JSON.parse(text) } catch (e) { /* XML 오류 응답 등 */ }
   if (json && Number(json.code) === -10) throw new Error('카카오 무료 사용량을 다 썼어요 (내일 다시 가능)')
@@ -216,7 +217,8 @@ function createSession (store, timeoutS = 12) {
   async function routes (from, to) {
     if (!keys.kakao) throw new Error('카카오 키 없음')
     guard.take('kakaoRoute')
-    const r = K.parseRoute(await http(K.routeUrl(from, to), { headers: K.authHeader(keys.kakao), timeoutS }))
+    // 경로 좌표(수천 개)는 첫 점만 남기고 버린다 → 메모리 절약 (단축어·위젯 실행은 메모리가 작음)
+    const r = K.parseRoute(await http(K.routeUrl(from, to), { headers: K.authHeader(keys.kakao), timeoutS, prepare: K.slimRouteText }))
     if (!r.ok) throw new Error(r.error)
     return r
   }

@@ -143,3 +143,17 @@ test('설정: 예전 집·회사 위치는 가져오고 이상한 값은 버린�
   assert.equal(s.routes.toHome, null)
   assert.equal(s.skipHolidays, true)
 })
+
+test('환승역: 실시간 목록보다 늦게 도착하면 배차 간격으로 추정', () => {
+  const rt = [
+    { ok: true, times: [{ at: NOW + 8 * 60000 }] },
+    { ok: true, times: [{ at: NOW + 2 * 60000 }, { at: NOW + 8 * 60000 }] } // 6분 간격(2·8·14·20…), 20분 뒤 도착 → 20분 차
+  ]
+  const p = R.timeline(ROUTES[1], rt, NOW)
+  assert.equal(p.legs[1].boardAt, NOW + 20 * 60000)
+  assert.equal(p.legs[1].kind, 'estimated')
+  assert.equal(p.legs[1].note, '배차 간격 추정')
+  assert.equal(R.projectByHeadway([{ at: 0 }], 1), null)
+  assert.equal(R.projectByHeadway([{ at: 0 }, { at: 60000 }], 1e6), null) // 간격이 너무 짧음
+  assert.equal(R.projectByHeadway([{ at: 0 }, { at: 600000, last: true }], 1e7), null) // 막차
+})

@@ -111,6 +111,20 @@ function subwayTimes (trains, step, nowMs) {
 }
 
 /**
+ * 실시간으로 보이는 차들의 간격으로 t 이후 첫 차를 추정. 2대 이상, 간격 2~30분일 때만.
+ * 막차가 보이면 추정하지 않는다.
+ */
+function projectByHeadway (times, t) {
+  if (!times || times.length < 2 || times.some(x => x.last)) return null
+  const a = times[times.length - 2].at
+  const b = times[times.length - 1].at
+  const gap = b - a
+  if (gap < 2 * 60000 || gap > 30 * 60000) return null
+  const k = Math.ceil((t - b) / gap)
+  return b + Math.max(1, k) * gap
+}
+
+/**
  * 지금 출발 기준 시간표 만들기.
  * @param {object} route 카카오 경로
  * @param {Array} rt 구간(탑승 구간)별 실시간 { ok, times:[{at,last}], error }
@@ -136,7 +150,13 @@ function timeline (route, rt, nowMs) {
     let last = false
     if (r && r.ok) {
       const nx = r.times.find(x => x.at >= t - 30000)
-      if (nx) { board = Math.max(t, nx.at); kind = 'realtime'; last = nx.last } else note = '다음 차 정보 없음'
+      if (nx) {
+        board = Math.max(t, nx.at); kind = 'realtime'; last = nx.last
+      } else {
+        // 실시간 목록(보통 다음 2대)보다 늦게 도착 → 배차 간격으로 이어서 추정
+        const g = projectByHeadway(r.times, t)
+        if (g) { board = g; note = '배차 간격 추정' } else note = '다음 차 정보 없음'
+      }
     } else {
       note = r && r.error ? r.error : '실시간 없음'
     }
@@ -208,4 +228,4 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing }) {
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
