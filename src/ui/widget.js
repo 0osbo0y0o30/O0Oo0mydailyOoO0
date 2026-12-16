@@ -42,9 +42,11 @@ const PALETTE = {
 // 배경화면 밝기를 알 수 없으므로 보조 글자는 대비를 높인다. [밝은 색, 어두운 색, 밝은 투명도, 어두운 투명도]
 const GLASS_PALETTE = {
   sub: ['#3A3A3C', '#D1D1D6'],
-  card: ['#FFFFFF', '#FFFFFF', 0.32, 0.10],
-  line: ['#FFFFFF', '#FFFFFF', 0.55, 0.20],
-  btn: ['#FFFFFF', '#FFFFFF', 0.50, 0.20]
+  // 글자가 배경화면에 묻히지 않게 카드는 꽤 불투명하게 (밝게: 흰색 72%, 어둡게: 거의 검정 62%)
+  card: ['#FFFFFF', '#1C1C1E', 0.72, 0.62],
+  // 카드 가장자리(세로 테두리 포함)가 보이게 테두리를 진하게
+  line: ['#FFFFFF', '#FFFFFF', 0.95, 0.32],
+  btn: ['#FFFFFF', '#1C1C1E', 0.72, 0.62]
 }
 let glass = false
 const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
@@ -194,6 +196,16 @@ function weatherRows (w, wx, extra) {
   }
 }
 
+/** 세로 스택 안에서 가운데 맞춘 한 줄 */
+function center (col, fill) {
+  const line = col.addStack()
+  line.centerAlignContent()
+  line.addSpacer()
+  fill(line)
+  line.addSpacer()
+  return line
+}
+
 /** 큰 위젯 아래쪽: 우산 시간대·옷차림. 세로로 긴 위젯은 시간대 비교표까지 */
 function weatherDetail (w, wx, tall) {
   if (!wx || !wx.ok) return
@@ -208,19 +220,31 @@ function weatherDetail (w, wx, tall) {
   if (!tall) return
   w.addSpacer(10)
   text(w, b.evening ? '내일과 오늘 같은 시각' : '오늘과 어제 같은 시각', 12, 'semibold', 'accent')
-  w.addSpacer(3)
-  for (const r of b.table) {
-    const row = w.addStack()
-    row.centerAlignContent()
-    text(row, r.name, 13, null, 'sub')
-    row.addSpacer()
-    text(row, W.deg(r.cur), 14, 'semibold', 'ink')
-    const d = row.addStack()
-    d.size = new Size(96, 0)
-    d.addSpacer()
-    const diff = r.diff == null ? '' : ` (${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}°)`
-    text(d, `${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)}${diff}`, 12, null, r.tone === 'same' ? 'sub' : r.tone)
-  }
+  w.addSpacer(6)
+  // 시각 4칸 (아침·점심·저녁·밤): 하늘 아이콘 · 기온 · 전날보다 ↑/↓ 몇 도 (색 + 화살표 + 글자)
+  const row = w.addStack()
+  row.topAlignContent()
+  b.table.forEach((r, i) => {
+    if (i) row.addSpacer()
+    const col = row.addStack()
+    col.layoutVertically()
+    col.centerAlignContent()
+    const [label, time] = r.name.split(' ')
+    center(col, c => text(c, label, 12, 'semibold', 'ink'))
+    center(col, c => text(c, time || '', 10, null, 'sub'))
+    col.addSpacer(4)
+    center(col, c => symbol(c, r.sky ? r.sky.symbol : 'questionmark.circle', 18, 'ink'))
+    // 비 올 확률 30% 이상만 (칸 높이를 맞추려고 없으면 빈 줄)
+    center(col, c => text(c, r.pop != null && r.pop >= 30 ? `${Math.round(r.pop)}%` : ' ', 10, 'semibold', 'cold'))
+    center(col, c => text(c, W.deg(r.cur), 17, 'bold', 'ink'))
+    center(col, c => {
+      if (r.diff == null) { text(c, '–', 11, null, 'sub'); return }
+      const n = Math.round(Math.abs(r.diff))
+      if (r.tone !== 'same') { symbol(c, r.tone === 'warm' ? 'arrow.up' : 'arrow.down', 9, r.tone); c.addSpacer(1) }
+      text(c, r.tone === 'same' ? '비슷' : `${n}°`, 11, 'semibold', r.tone === 'same' ? 'sub' : r.tone)
+    })
+    center(col, c => text(c, `${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)}`, 10, null, 'sub'))
+  })
 }
 
 /** 카드 하나: 옅은 회색 둥근 상자 (가로로 꽉 차게). 누르면 url 로 */
@@ -228,7 +252,7 @@ function card (w, url, pad) {
   const outer = w.addStack()
   outer.backgroundColor = color('card')
   outer.borderColor = color('line')
-  outer.borderWidth = 1
+  outer.borderWidth = glass ? 1.5 : 1
   // 위젯 모서리(약 22pt)와 같은 중심의 곡선이 되도록: 카드 곡률 ≈ 위젯 곡률 − 바깥 여백(8)
   outer.cornerRadius = 15
   outer.setPadding(pad, pad + 4, pad, pad + 4)

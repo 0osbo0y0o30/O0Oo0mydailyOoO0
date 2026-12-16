@@ -104,7 +104,10 @@ function compareTable (pt, dayKey) {
     const prev = at(pt, 'T', msAtSeoul(prevKey, min))
     const cur = at(pt, 'T', msAtSeoul(dayKey, min))
     const diff = prev != null && cur != null ? cur - prev : null
-    return { name, min, prev, cur, diff, tone: toneOf(diff) }
+    // 그 시각 하늘 (아이콘용). 18시 이후·6시 전은 밤 아이콘
+    const s = sky(at(pt, 'C', msAtSeoul(dayKey, min)), min >= 1080 || min < 360)
+    const pop = at(pt, 'P', msAtSeoul(dayKey, min))
+    return { name, min, prev, cur, diff, tone: toneOf(diff), sky: s, pop }
   })
 }
 
