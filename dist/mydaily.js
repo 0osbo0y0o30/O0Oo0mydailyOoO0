@@ -1,4 +1,4 @@
-// My Daily 0.9.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.10.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -20,6 +20,8 @@ const DEFAULT_SETTINGS = {
   skipHolidays: true,
   // 위젯의 경로 카드를 누르면: 'app'(My Daily 경로 화면) | 'kakao'(카카오맵 경로)
   widgetTap: 'app',
+  // 위젯 배경: 'default'(단색) | 'glass'(투명 — 배경화면이 비치고 iOS 가 유리 효과, iOS 27.2 이상)
+  widgetBg: 'default',
   // 앱 화면: 'html'(카드 화면, WebView) | 'list'(예전 목록 화면)
   appView: 'html',
   // 근무시간 (출퇴근 시간대·반차·야근 계산 기준). 출근 시간대 = 시작 2시간 전~시작, 퇴근 = 끝~2시간 뒤
@@ -52,6 +54,7 @@ function mergeSettings (saved) {
   if (typeof saved.skipHolidays === 'boolean') out.skipHolidays = saved.skipHolidays
   if (saved.widgetTap === 'kakao' || saved.widgetTap === 'app') out.widgetTap = saved.widgetTap
   if (saved.appView === 'html' || saved.appView === 'list') out.appView = saved.appView
+  if (saved.widgetBg === 'glass' || saved.widgetBg === 'default') out.widgetBg = saved.widgetBg
   out.work = cleanWork(saved.work)
   if (typeof saved.liveRoute === 'boolean') out.liveRoute = saved.liveRoute
   return out
@@ -818,7 +821,7 @@ async function widgetView (store, fixedDir, family) {
   const sit = await F.situation({ store, settings, dir: fixedDir, timeoutS: 4 }).catch(() => null)
   const dir = (sit && sit.dir) || fixedDir || R.dirOf(Date.now())
   const origin = sit ? sit.origin : null
-  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, kakaoURL: null, tap: settings.widgetTap, fromHere: false, hereNote: null, dayLabel: sit ? sit.plan.label : null, plan: sit ? sit.plan : null }
+  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, kakaoURL: null, tap: settings.widgetTap, widgetBg: settings.widgetBg, fromHere: false, hereNote: null, dayLabel: sit ? sit.plan.label : null, plan: sit ? sit.plan : null }
   // 카카오맵 앱 길찾기 주소 (공식 URL Scheme). 웹 주소(landingURL)는 위젯에서 열리지 않을 때가 있어 앱 주소를 우선
   const ends = F.endsFor(settings, dir)
   v.kakaoURL = kakaoRouteURL(ends.from, ends.to)
@@ -2822,6 +2825,10 @@ function renderSettings (env, table, state, s, run) {
     note: '누르면 바꾸기 · 날씨 카드는 항상 My Daily 날씨',
     onSelect: run(async () => { const n = env.settings(); n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'; env.saveSettings(n) })
   })
+  K.kv(table, '위젯 배경', s.widgetBg === 'glass' ? '투명(유리)' : '기본', {
+    note: require('./widget').glassSupported() ? '누르면 바꾸기 · 위젯은 다음 갱신이나 ⟳ 때 바뀌어요' : 'iOS 27.2 이상에서만 투명(유리) · 지금은 기본으로 보여요',
+    onSelect: run(async () => { const n = env.settings(); n.widgetBg = n.widgetBg === 'glass' ? 'default' : 'glass'; env.saveSettings(n) })
+  })
 
   K.space(table)
   K.header(table, '앱 화면')
@@ -2982,6 +2989,8 @@ function homeActions (env) {
         keys: KEY_ORDER.map(n => ({ name: n, label: Sec.KEYS[n].label, use: Sec.KEYS[n].use, has: Sec.has(n) })),
         skipHolidays: s.skipHolidays,
         widgetTap: s.widgetTap,
+        widgetBg: s.widgetBg,
+        glassOk: require('./widget').glassSupported(),
         appView: s.appView,
         work: s.work,
         liveRoute: s.liveRoute,
@@ -3005,6 +3014,7 @@ function homeActions (env) {
       if (what === 'tap') n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'
       if (what === 'view') n.appView = n.appView === 'list' ? 'html' : 'list'
       if (what === 'live') n.liveRoute = !n.liveRoute
+      if (what === 'bg') n.widgetBg = n.widgetBg === 'glass' ? 'default' : 'glass'
       env.saveSettings(n)
     },
     docs: () => Safari.open(DOCS + 'setup-03-shortcuts.md'),
@@ -3254,7 +3264,10 @@ function settingsBody (info) {
     ], '출퇴근 시간대 기준') : '',
     card('API 키', info.keys.map(k => row('key:' + k.name, k.label, k.has ? '저장됨' : '없음', k.has ? 'ok' : 'danger', k.use)), '값은 보여 주지 않아요'),
     card('알림', [row('tog:skip', '주말·공휴일엔 알림 안 보냄', info.skipHolidays ? '켜짐' : '꺼짐', '', '자동 실행일 때만'), row('docs', '출퇴근 시간 자동 알림 만들기', '안내', '', '단축어 설정 문서')]),
-    card('위젯', [row('tog:tap', '경로 카드를 누르면', info.widgetTap === 'kakao' ? '카카오맵 경로' : '앱 경로 화면', '', '날씨 카드는 항상 My Daily 날씨')]),
+    card('위젯', [
+      row('tog:tap', '경로 카드를 누르면', info.widgetTap === 'kakao' ? '카카오맵 경로' : '앱 경로 화면', '', '날씨 카드는 항상 My Daily 날씨'),
+      row('tog:bg', '위젯 배경', info.widgetBg === 'glass' ? '투명(유리)' : '기본', '', info.glassOk ? '배경화면이 비치고 iOS가 유리 효과 · ⟳ 누르면 바로' : 'iOS 27.2 이상에서만 투명(유리) · 지금은 기본으로 보여요')
+    ]),
     card('앱 화면', [row('tog:view', '앱을 열면', info.appView === 'list' ? '목록 화면' : '카드 화면', '', '다음에 앱을 열 때부터')]),
     info.legacy ? card('정리', [row('legacy', '예전 버전 데이터 지우기', '', 'danger', '이제 쓰지 않는 기록')]) : '',
     card('정보', [plain('버전', info.version), plain('업데이트', up.text || '–', up.level === 'warn' ? 'caution' : up.level === 'ok' ? 'ok' : ''), plain('로더', info.loader), plain('오늘 호출 수', info.usage || '–')])
@@ -3616,11 +3629,31 @@ const PALETTE = {
   line: ['#E5E5EA', '#48484A'],
   btn: ['#E5E5EA', '#3A3A3C']
 }
+// 투명(유리) 배경: 배경화면이 비치고 iOS 가 유리 효과를 입힌다. 카드·버튼은 반투명으로(배경을 가리지 않게),
+// 배경화면 밝기를 알 수 없으므로 보조 글자는 대비를 높인다. [밝은 색, 어두운 색, 밝은 투명도, 어두운 투명도]
+const GLASS_PALETTE = {
+  sub: ['#3A3A3C', '#D1D1D6'],
+  card: ['#FFFFFF', '#FFFFFF', 0.32, 0.10],
+  line: ['#FFFFFF', '#FFFFFF', 0.55, 0.20],
+  btn: ['#FFFFFF', '#FFFFFF', 0.50, 0.20]
+}
+let glass = false
 const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
 
 function color (name) {
-  const p = PALETTE[name] || PALETTE.ink
-  return Color.dynamic(new Color(p[0]), new Color(p[1]))
+  const p = (glass && GLASS_PALETTE[name]) || PALETTE[name] || PALETTE.ink
+  return Color.dynamic(new Color(p[0], p[2] == null ? 1 : p[2]), new Color(p[1], p[3] == null ? 1 : p[3]))
+}
+
+/**
+ * 투명 배경을 쓸 수 있는지: Scriptable ListWidget.backgroundStyle = "transparent" 는 iOS 27.2 이상
+ * https://scriptable.app/docs/reference/listwidget
+ */
+function glassSupported () {
+  try {
+    const v = String(Device.systemVersion()).split('.').map(Number)
+    return v[0] > 27 || (v[0] === 27 && (v[1] || 0) >= 2)
+  } catch (e) { return false }
 }
 
 function font (size, weight) {
@@ -3878,8 +3911,11 @@ function routeBody (c, v, family) {
  * @param {string} family small|medium|large|extraLarge|extraLargePortrait
  */
 function buildWidget (v, family) {
+  glass = v.widgetBg === 'glass' && glassSupported()
   const w = new ListWidget()
   w.backgroundColor = color('bg')
+  // 투명(유리): 배경화면이 비치고 홈 화면 모양에 따라 iOS 가 유리 효과·테두리를 입힌다
+  if (glass) w.backgroundStyle = 'transparent'
   const base = URLScheme.forRunningScript()
   const appURL = section => base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir + (section ? '&section=' + section : '')
   // 카카오맵: 앱 길찾기 주소(kakaomap://) 우선, 없으면 응답의 웹 주소
@@ -3937,7 +3973,7 @@ function buildWidget (v, family) {
   return w
 }
 
-module.exports = { buildWidget, inkOn }
+module.exports = { buildWidget, inkOn, glassSupported }
 
   },
   "weather": function (module, exports, require) {

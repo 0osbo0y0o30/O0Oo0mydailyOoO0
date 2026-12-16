@@ -97,7 +97,7 @@ async function widgetView (store, fixedDir, family) {
   const sit = await F.situation({ store, settings, dir: fixedDir, timeoutS: 4 }).catch(() => null)
   const dir = (sit && sit.dir) || fixedDir || R.dirOf(Date.now())
   const origin = sit ? sit.origin : null
-  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, kakaoURL: null, tap: settings.widgetTap, fromHere: false, hereNote: null, dayLabel: sit ? sit.plan.label : null, plan: sit ? sit.plan : null }
+  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, kakaoURL: null, tap: settings.widgetTap, widgetBg: settings.widgetBg, fromHere: false, hereNote: null, dayLabel: sit ? sit.plan.label : null, plan: sit ? sit.plan : null }
   // 카카오맵 앱 길찾기 주소 (공식 URL Scheme). 웹 주소(landingURL)는 위젯에서 열리지 않을 때가 있어 앱 주소를 우선
   const ends = F.endsFor(settings, dir)
   v.kakaoURL = kakaoRouteURL(ends.from, ends.to)

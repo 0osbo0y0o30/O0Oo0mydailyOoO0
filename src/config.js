@@ -16,6 +16,8 @@ const DEFAULT_SETTINGS = {
   skipHolidays: true,
   // 위젯의 경로 카드를 누르면: 'app'(My Daily 경로 화면) | 'kakao'(카카오맵 경로)
   widgetTap: 'app',
+  // 위젯 배경: 'default'(단색) | 'glass'(투명 — 배경화면이 비치고 iOS 가 유리 효과, iOS 27.2 이상)
+  widgetBg: 'default',
   // 앱 화면: 'html'(카드 화면, WebView) | 'list'(예전 목록 화면)
   appView: 'html',
   // 근무시간 (출퇴근 시간대·반차·야근 계산 기준). 출근 시간대 = 시작 2시간 전~시작, 퇴근 = 끝~2시간 뒤
@@ -48,6 +50,7 @@ function mergeSettings (saved) {
   if (typeof saved.skipHolidays === 'boolean') out.skipHolidays = saved.skipHolidays
   if (saved.widgetTap === 'kakao' || saved.widgetTap === 'app') out.widgetTap = saved.widgetTap
   if (saved.appView === 'html' || saved.appView === 'list') out.appView = saved.appView
+  if (saved.widgetBg === 'glass' || saved.widgetBg === 'default') out.widgetBg = saved.widgetBg
   out.work = cleanWork(saved.work)
   if (typeof saved.liveRoute === 'boolean') out.liveRoute = saved.liveRoute
   return out

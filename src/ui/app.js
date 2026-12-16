@@ -498,6 +498,10 @@ function renderSettings (env, table, state, s, run) {
     note: '누르면 바꾸기 · 날씨 카드는 항상 My Daily 날씨',
     onSelect: run(async () => { const n = env.settings(); n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'; env.saveSettings(n) })
   })
+  K.kv(table, '위젯 배경', s.widgetBg === 'glass' ? '투명(유리)' : '기본', {
+    note: require('./widget').glassSupported() ? '누르면 바꾸기 · 위젯은 다음 갱신이나 ⟳ 때 바뀌어요' : 'iOS 27.2 이상에서만 투명(유리) · 지금은 기본으로 보여요',
+    onSelect: run(async () => { const n = env.settings(); n.widgetBg = n.widgetBg === 'glass' ? 'default' : 'glass'; env.saveSettings(n) })
+  })
 
   K.space(table)
   K.header(table, '앱 화면')
@@ -658,6 +662,8 @@ function homeActions (env) {
         keys: KEY_ORDER.map(n => ({ name: n, label: Sec.KEYS[n].label, use: Sec.KEYS[n].use, has: Sec.has(n) })),
         skipHolidays: s.skipHolidays,
         widgetTap: s.widgetTap,
+        widgetBg: s.widgetBg,
+        glassOk: require('./widget').glassSupported(),
         appView: s.appView,
         work: s.work,
         liveRoute: s.liveRoute,
@@ -681,6 +687,7 @@ function homeActions (env) {
       if (what === 'tap') n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'
       if (what === 'view') n.appView = n.appView === 'list' ? 'html' : 'list'
       if (what === 'live') n.liveRoute = !n.liveRoute
+      if (what === 'bg') n.widgetBg = n.widgetBg === 'glass' ? 'default' : 'glass'
       env.saveSettings(n)
     },
     docs: () => Safari.open(DOCS + 'setup-03-shortcuts.md'),
