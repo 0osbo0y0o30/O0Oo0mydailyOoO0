@@ -461,7 +461,9 @@ test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은
   assert.match(tt, /^2° 비 · /m)
   assert.match(tt, /^(오늘|내일) 날씨$/m)
   assert.match(tt, /^우산 필요 · /m)
-  assert.match(tt, /^아침 7:30 2° (어제 9° \(-7°\)|오늘 2°( \(0°\))?)$/m)
+  // 시각 4칸: 이름·시각, 하늘 아이콘, 비 확률, 기온, 전날 대비(화살표 + 도), 전날 기온
+  assert.match(tt, /^아침 7:30 (\d+% )?2° (7° 어제 9°|비슷 오늘 2°) 점심 12:00 .* 밤 21:00 /m)
+  assert.ok(T.out.widget.symbols.filter(n => /^cloud/.test(n)).length >= 4)
   const S = makeEnv({ family: 'small', mode: 'widget', widgetParameter: '출근', libDir: set() })
   await S.run()
   assert.match(widgetText(S.out.widget), /^\d\d:\d\d 조회 \[아이콘 새로고침\]$/m)
