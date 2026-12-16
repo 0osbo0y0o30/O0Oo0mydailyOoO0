@@ -3,8 +3,9 @@
 
 const { mergeSettings } = require('./config')
 
+// day: 오늘 근무 상태(야근·반차 등)·휴가 기간 (날짜와 상태만, 위치 없음)
 // quota: 오늘 API 호출 횟수(숫자만) · holidays: 특일정보 API 공휴일 목록 · weather: Open-Meteo 예보(30분 재사용)
-const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json', weather: 'weather.json' }
+const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json', weather: 'weather.json', day: 'day.json' }
 // 예전 버전(0.1~0.2)이 남긴 파일: 출퇴근 기록·날씨·공지 임시 저장
 const LEGACY = ['state.json', 'weather-cache.json', 'notice-cache.json']
 
@@ -32,6 +33,8 @@ function createStore (fm, dir) {
     saveHolidays: h => write(FILES.holidays, h),
     loadWeather: () => read(FILES.weather),
     saveWeather: w => write(FILES.weather, w),
+    loadDay: () => read(FILES.day),
+    saveDay: d => write(FILES.day, d),
     resetSettings: () => remove(FILES.settings),
     hasLegacy: () => LEGACY.some(n => fm.fileExists(path(n))),
     removeLegacy: () => LEGACY.forEach(remove)

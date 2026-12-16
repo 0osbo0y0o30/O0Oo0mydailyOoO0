@@ -268,7 +268,7 @@ function routeBody (c, v, family) {
   const tall = /^extraLarge/.test(family || '')
   const head = c.addStack()
   head.centerAlignContent()
-  text(head, `${R.DIR_LABEL[v.dir]} · 내 경로`, 13, 'semibold', 'accent')
+  text(head, R.headLabel(v.dir, v.fromHere), 13, 'semibold', 'accent')
   const p = v.mine && v.mine.plan
   if (medium && p) {
     // 중간 위젯: 도착 시각을 머리 줄에
@@ -276,6 +276,8 @@ function routeBody (c, v, family) {
     text(head, ` · ${hm(p.arriveAt)} 도착${est ? ' · 일부 추정' : ''}`, 11, null, 'sub')
   }
   head.addSpacer()
+  // 지금 위치에서 내 경로를 못 찾아 출발지 기준으로 계산한 경우 (큰 위젯만, 한 줄)
+  if (v.hereNote && !medium) text(c, `지금 위치에선 내 경로 없음 · ${v.dir === 'toWork' ? '집' : '회사'} 기준`, 11, null, 'caution')
   c.addSpacer(medium ? 2 : 4)
   if (v.message || !p) {
     text(c, v.message || '앱에서 내 경로를 지정해 주세요', 15, 'semibold', 'ink', 3)
@@ -314,7 +316,7 @@ function buildWidget (v, family) {
   if (small) {
     // 작은 위젯: 카드 없이, 위젯 전체가 경로 화면(또는 카카오맵)으로
     w.url = routeURL
-    text(w, `${R.DIR_LABEL[v.dir]} · 내 경로`, 12, 'semibold', 'accent')
+    text(w, R.headLabel(v.dir, v.fromHere), 12, 'semibold', 'accent')
     w.addSpacer(2)
     if (v.message || !v.mine) {
       text(w, v.message || '앱에서 내 경로를 지정해 주세요', 13, 'semibold', 'ink', 4)
@@ -332,7 +334,9 @@ function buildWidget (v, family) {
       }
     }
     w.addSpacer()
-    footer(w, v.manual ? '' : `${hm(v.fetchedAt)} 조회`, 0, v.manual)
+    // 오늘 근무 상태(야근·반차 등)는 앞 낱말만 ("야근 · 20:10 조회")
+    const tag = v.dayLabel ? v.dayLabel.split(' · ')[0] + ' · ' : ''
+    footer(w, v.manual ? '' : `${tag}${hm(v.fetchedAt)} 조회`, 0, v.manual)
   } else {
     w.url = appURL()
     w.setPadding(8, 8, medium ? 6 : 8, 8)
@@ -347,7 +351,8 @@ function buildWidget (v, family) {
     }
     w.addSpacer()
     const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual, medium ? 22 : 26)
+    // 오늘 근무 상태가 있으면 앞에 ("야근 · 21:00 퇴근 · 교통 20:10 조회")
+    footer(w, `${v.dayLabel ? v.dayLabel + ' · ' : ''}교통 ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual, medium ? 22 : 26)
   }
   // 출퇴근 시간대에는 10분, 그 밖에는 드물게 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + (v.refreshMin || 10) * 60000)

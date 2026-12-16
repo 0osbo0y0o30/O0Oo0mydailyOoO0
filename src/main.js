@@ -10,7 +10,8 @@
 //
 // 실행 위치별 분기
 //   단축어(자동화)  → 출근·퇴근 경로를 실시간으로 계산해 아이폰 알림 1개 (우산·큰 기온 변화가 있으면 날씨 한 줄)
-//                    Parameter 필수: "출근" / "퇴근" / "자동"(14시 전 출근, 후 퇴근), "force" 를 더하면 주말·공휴일에도
+//                    Parameter 필수: "출근" / "퇴근" / "자동"(위치·근무시간으로 판단), "force" 를 더하면 쉬는 날에도
+//                    재택·연차·쉬는 날엔 안 보내고, 반차·야근이면 바뀐 시간대 밖의 알림은 건너뛴다
 //                    (Parameter 가 비어 있으면 앱 실행과 구분할 수 없어 앱 화면이 열린다)
 //   위젯           → 그 방향의 "내 경로" 하나 (위젯 Parameter 에 "출근"/"퇴근" 고정 가능), 큰 위젯은 날씨 2줄 추가
 //   공유 시트       → 지도 앱 장소 링크를 집·회사로 저장
@@ -26,13 +27,21 @@ const W = require('./weather')
 const { kakaoRouteURL } = require('./placeLink')
 const Q = require('./transit/quota')
 const { skipReasonOf } = require('./holidays')
-const { seoulDateKey } = require('./time')
+const { seoulDateKey, seoulMinutesOfDay } = require('./time')
+const D = require('./workday')
 const Sec = require('./secrets')
 
 // 단축어 실행은 시간·메모리 제한이 있으므로 요청마다 짧게 (카카오 1번 + 실시간 동시 → 약 15초 안)
 const SHORTCUT_TIMEOUT_S = 7
 
 /** 주말·공휴일 판정 (네트워크 없이: 받아 둔 공휴일 목록 또는 기본 목록) */
+/** "재택" → "재택이라", "휴가" → "휴가라" (받침 여부) */
+function ira (word) {
+  const c = String(word).charCodeAt(String(word).length - 1)
+  const batchim = c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 !== 0
+  return word + (batchim ? '이라' : '라')
+}
+
 async function offDayFn (store) {
   const extra = await F.loadHolidays({ store, now: new Date(), allowFetch: false }).catch(() => null)
   return key => !!skipReasonOf(key, extra)
@@ -48,11 +57,11 @@ async function weatherLine (store, settings, dir, timeoutS) {
 }
 
 /** 경로 조회 → 알림. 방향마다 같은 identifier 라 새 알림이 이전 알림을 바꿔 쓴다 */
-async function sendRouteAlert (store, dir, timeoutS = 12) {
+async function sendRouteAlert (store, dir, timeoutS = 12, origin = null) {
   const settings = store.loadSettings()
   // 경로와 날씨를 동시에 (날씨는 캐시가 있으면 네트워크 없이)
   const [res, weather] = await Promise.all([
-    F.evaluate({ store, settings, dir, detail: 'main', timeoutS }),
+    F.evaluate({ store, settings, dir, detail: 'main', timeoutS, origin }),
     weatherLine(store, settings, dir, Math.min(5, timeoutS))
   ])
   const msg = R.buildMessage({
@@ -62,7 +71,9 @@ async function sendRouteAlert (store, dir, timeoutS = 12) {
     error: res.ok ? null : res.error,
     main: res.list[0] || null,
     others: res.list.slice(1),
-    mineMissing: res.mineMissing
+    mineMissing: res.mineMissing,
+    fromHere: res.fromHere,
+    hereNote: res.hereNote
   })
   await notify(dir, msg.title, msg.body)
   return msg
@@ -80,9 +91,13 @@ async function notify (dir, title, body) {
   await n.schedule()
 }
 
-async function widgetView (store, dir, family) {
+async function widgetView (store, fixedDir, family) {
   const settings = store.loadSettings()
-  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, kakaoURL: null, tap: settings.widgetTap }
+  // 오늘 근무 상태 + (출퇴근 시간대면) 지금 위치 → 방향·지금 위치에서 계산할지
+  const sit = await F.situation({ store, settings, dir: fixedDir, timeoutS: 4 }).catch(() => null)
+  const dir = (sit && sit.dir) || fixedDir || R.dirOf(Date.now())
+  const origin = sit ? sit.origin : null
+  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, kakaoURL: null, tap: settings.widgetTap, fromHere: false, hereNote: null, dayLabel: sit ? sit.plan.label : null, plan: sit ? sit.plan : null }
   // 카카오맵 앱 길찾기 주소 (공식 URL Scheme). 웹 주소(landingURL)는 위젯에서 열리지 않을 때가 있어 앱 주소를 우선
   const ends = F.endsFor(settings, dir)
   v.kakaoURL = kakaoRouteURL(ends.from, ends.to)
@@ -95,10 +110,14 @@ async function widgetView (store, dir, family) {
     v.weather = await weather
     return v
   }
-  const [res, w] = await Promise.all([F.evaluate({ store, settings, dir, detail: 'main', timeoutS: 6 }), weather])
+  const [res, w] = await Promise.all([F.evaluate({ store, settings, dir, detail: 'main', timeoutS: 6, origin }), weather])
   v.weather = w
   v.fetchedAt = res.fetchedAt
   v.landingURL = res.landingURL || null
+  v.fromHere = !!res.fromHere
+  v.hereNote = res.hereNote || null
+  // 지금 위치에서 계산했으면 카카오맵도 지금 위치에서 (주소는 이번 실행에서만 만들고 저장 안 함)
+  if (res.fromHere && origin) v.kakaoURL = kakaoRouteURL(origin, ends.to)
   if (!res.ok) v.message = '조회 불가 (' + res.error + ')'
   else if (res.mineMissing) v.message = '이번 조회에서 내 경로를 못 찾았어요. 눌러서 앱에서 확인해 주세요'
   else v.mine = res.list[0]
@@ -131,15 +150,15 @@ async function run (ctx) {
   const fm = FileManager.local()
   const store = createStore(fm, ctx.storageDir)
   const input = R.parseInput(inputText())
-  const dir = input.dir || R.dirOf(Date.now())
+  let dir = input.dir || R.dirOf(Date.now())
 
   if (config.runsInWidget) {
     try {
-      const v = await widgetView(store, dir, config.widgetFamily)
+      const v = await widgetView(store, input.dir, config.widgetFamily)
+      dir = v.dir
       // 위젯의 새로고침 아이콘(setAction id 'refresh')으로 다시 그려졌는지 → 아래 줄에 "새로 고침함"
       v.manual = !!(args.widgetAction && args.widgetAction.id === 'refresh')
-      const off = await offDayFn(store).catch(() => null)
-      v.refreshMin = R.widgetRefreshMinutes(Date.now(), off ? off(seoulDateKey(new Date())) : false)
+      v.refreshMin = v.plan ? D.refreshMinutes(seoulMinutesOfDay(new Date()), v.plan) : 60
       Script.setWidget(buildWidget(v, config.widgetFamily))
     } catch (e) {
       Script.setWidget(buildWidget({ dir, message: '화면을 그리지 못했어요. 눌러서 앱에서 열어 주세요', mine: null, fetchedAt: Date.now() }, config.widgetFamily))
@@ -161,8 +180,11 @@ async function run (ctx) {
   if (config.runsInApp && !fromShortcut()) {
     // 공휴일 목록은 앱에서만 갱신 (단축어 실행은 가볍게)
     F.loadHolidays({ store, now: new Date(), allowFetch: true }).catch(() => null)
+    const locMemo = {}
     await runApp({
       ...env,
+      // 오늘 근무 상태 + (출퇴근 시간대면) 지금 위치 (위치는 1분 동안만 메모리에서 다시 씀)
+      situation: (d, allowLocation = true) => F.situation({ store, settings: store.loadSettings(), dir: d, allowLocation, memo: locMemo }),
       weather: async () => {
         const settings = store.loadSettings()
         let point = null
@@ -181,17 +203,20 @@ async function run (ctx) {
 
   // 단축어·자동화·Siri — 화면(알림창 등)을 절대 띄우지 않고, 짧게 끝내고, 오류도 알림으로
   try {
-    const now = new Date()
-    if (store.loadSettings().skipHolidays && !input.force) {
-      // 네트워크 없이: 앱에서 받아 둔 공휴일 목록 또는 기본 목록
-      const extra = await F.loadHolidays({ store, now, allowFetch: false }).catch(() => null)
-      const why = skipReasonOf(seoulDateKey(now), extra)
+    // 오늘 근무 상태(쉬는 날·재택·연차·반차·야근) + 출퇴근 시간대면 지금 위치 (공휴일은 받아 둔 목록, 네트워크 없이)
+    const sit = await F.situation({ store, settings: store.loadSettings(), dir: input.dir, timeoutS: 4 })
+    dir = sit.dir
+    if (!input.force) {
+      const why = D.shortcutSkip(sit.nowMin, sit.plan, input.dir)
       if (why) {
-        Script.setShortcutOutput(`오늘은 쉬는 날(${why})이라 알림을 보내지 않았어요`)
+        const out = sit.plan.commute
+          ? (sit.plan.label ? `오늘은 ${ira(why)} 이 시간 ${R.DIR_LABEL[dir]} 알림은 건너뛰었어요` : `${ira(why)} 알림을 건너뛰었어요 (근무시간은 앱 설정에서)`)
+          : sit.offReason && why === sit.offReason ? `오늘은 쉬는 날(${why})이라 알림을 보내지 않았어요` : `오늘은 ${ira(why)} 알림을 보내지 않았어요`
+        Script.setShortcutOutput(out)
         return
       }
     }
-    const msg = await sendRouteAlert(store, dir, SHORTCUT_TIMEOUT_S)
+    const msg = await sendRouteAlert(store, dir, SHORTCUT_TIMEOUT_S, sit.origin)
     Script.setShortcutOutput(msg.title + '\n' + msg.body)
   } catch (e) {
     const m = 'My Daily 실행 오류 (' + Sec.safeMessage(e).replace(/^Error:\s*/, '') + ')'

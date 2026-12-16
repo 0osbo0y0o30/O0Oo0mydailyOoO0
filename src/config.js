@@ -2,6 +2,7 @@
 // 설정은 이 아이폰의 로컬 파일에만 저장된다 (집·회사 위치·경로는 저장소에 올리지 않음).
 
 const { cleanPinned } = require('./route')
+const { cleanWork, DEFAULT_WORK } = require('./workday')
 
 const SETTINGS_VERSION = 3
 
@@ -16,7 +17,11 @@ const DEFAULT_SETTINGS = {
   // 위젯의 경로 카드를 누르면: 'app'(My Daily 경로 화면) | 'kakao'(카카오맵 경로)
   widgetTap: 'app',
   // 앱 화면: 'html'(카드 화면, WebView) | 'list'(예전 목록 화면)
-  appView: 'html'
+  appView: 'html',
+  // 근무시간 (출퇴근 시간대·반차·야근 계산 기준). 출근 시간대 = 시작 2시간 전~시작, 퇴근 = 끝~2시간 뒤
+  work: { ...DEFAULT_WORK },
+  // 출퇴근 시간대에 집·회사가 아닌 곳에 있으면 지금 위치에서 내 경로의 남은 구간으로 계산 (위치는 저장 안 함)
+  liveRoute: true
 }
 
 function cleanPlace (p) {
@@ -43,6 +48,8 @@ function mergeSettings (saved) {
   if (typeof saved.skipHolidays === 'boolean') out.skipHolidays = saved.skipHolidays
   if (saved.widgetTap === 'kakao' || saved.widgetTap === 'app') out.widgetTap = saved.widgetTap
   if (saved.appView === 'html' || saved.appView === 'list') out.appView = saved.appView
+  out.work = cleanWork(saved.work)
+  if (typeof saved.liveRoute === 'boolean') out.liveRoute = saved.liveRoute
   return out
 }
 

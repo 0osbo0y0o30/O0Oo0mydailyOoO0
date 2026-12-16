@@ -14,7 +14,8 @@ const Q = require('./transit/quota')
 const H = require('./holidays')
 const W = require('./weather')
 const { publicApiError, distanceM, sameName, normRoute } = require('./transit/common')
-const { seoulDateKey } = require('./time')
+const { seoulDateKey, seoulMinutesOfDay } = require('./time')
+const D = require('./workday')
 
 // Scriptable 에는 setTimeout 이 없으므로 Timer.schedule(ms, repeats, fn) 을 쓴다
 // https://scriptable.app/docs/reference/timer/
@@ -85,12 +86,17 @@ function needKey (name = 'dataGoKr') {
 
 const clean = e => Sec.safeMessage(e).replace(/^Error:\s*/, '')
 
-/** 현재 위치 (정류장 검색을 가까운 순으로 정렬할 때만 사용, 저장하지 않음) */
+/**
+ * 현재 위치 (정류장 검색 정렬, 출퇴근 중 판단·지금 위치에서 경로에만 사용. 저장하지 않음)
+ * accuracy: 수평 정확도(m), 모르면 null
+ */
 async function currentLocation (timeoutS = 6) {
   try {
     Location.setAccuracyToHundredMeters()
     const loc = await withTimeout(Location.current(), timeoutS, '위치 시간 초과')
-    if (loc && Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude)) return { lat: loc.latitude, lon: loc.longitude }
+    if (loc && Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude)) {
+      return { lat: loc.latitude, lon: loc.longitude, accuracy: Number.isFinite(loc.horizontalAccuracy) ? loc.horizontalAccuracy : null }
+    }
   } catch (e) { /* 권한 거부·시간 초과 → 정렬 없이 */ }
   return null
 }
@@ -319,22 +325,79 @@ function endsFor (settings, dir) {
 }
 
 /**
+ * 오늘 상황: 근무 계획(야근·반차 등) + (출퇴근 시간대면) 지금 위치 → 보여 줄 방향, 지금 위치에서 계산할지.
+ * 위치는 이번 실행 동안만 쓰고 저장하지 않는다. 카카오에는 소수 넷째 자리(약 10m)로 줄여 보낸다.
+ * @param {object} p
+ * @param {'toWork'|'toHome'|null} p.dir 단축어·위젯 Parameter 로 정한 방향 (없으면 자동)
+ * @param {boolean} p.allowLocation
+ * @param {object} [p.memo] 앱 화면에서 위치를 1분 동안 다시 쓰려고 (이번 실행의 메모리에만)
+ * @returns {Promise<{ plan, day, nowMin, where, dir, origin, offReason }>}
+ */
+async function situation ({ store, settings, now = new Date(), dir = null, allowLocation = true, timeoutS = 4, memo = null }) {
+  const dateKey = seoulDateKey(now)
+  const extra = await loadHolidays({ store, now, allowFetch: false }).catch(() => null)
+  const offReason = H.skipReasonOf(dateKey, extra) || null
+  const day = D.cleanDay(store.loadDay ? store.loadDay() : null, dateKey)
+  const plan = D.dayPlan({ dateKey, work: settings.work, day, offReason, skipHolidays: settings.skipHolidays })
+  const nowMin = seoulMinutesOfDay(now)
+  let where = null
+  let loc = null
+  const { home, work } = settings.places
+  if (allowLocation && settings.liveRoute && home && work && D.wantsLocation(nowMin, plan)) {
+    if (memo && memo.at && Date.now() - memo.at < 60000) loc = memo.loc
+    else {
+      loc = await currentLocation(timeoutS)
+      if (memo) { memo.at = Date.now(); memo.loc = loc }
+    }
+    where = D.whereAmI(loc, settings.places)
+  }
+  const d = dir || D.chooseDir(nowMin, plan, where)
+  const round = v => Math.round(v * 1e4) / 1e4
+  const origin = loc && settings.routes[d] && D.useHere(nowMin, plan, where, d) ? { lat: round(loc.lat), lon: round(loc.lon) } : null
+  return { plan, day, nowMin, where, dir: d, origin, offReason }
+}
+
+/**
  * 한 방향 경로 비교: 카카오 경로 → 내 경로·추천·최단 → 실시간 반영.
+ * origin(지금 위치)이 있으면 먼저 지금 위치에서 조회해 내 경로의 남은 구간과 같은 경로를 쓴다.
+ * 같은 경로가 없거나 조회가 안 되면 집·회사 기준으로 다시 조회한다 (hereNote 로 알림).
  * @param {object} p
  * @param {'all'|'main'} p.detail 'main' 이면 알림·위젯용으로 주 경로 하나만 실시간 조회
- * @returns {Promise<{ dir, ok, error, landingURL, list:[{key, labels, route, plan}], all, mineMissing, usage, fetchedAt }>}
+ * @param {{lat,lon}|null} p.origin
+ * @returns {Promise<{ dir, ok, error, landingURL, list:[{key, labels, route, plan}], all, mineMissing, fromHere, hereNote, usage, fetchedAt }>}
  */
-async function evaluate ({ store, settings, dir, detail = 'all', timeoutS = 12 }) {
-  const out = { dir, ok: false, error: null, landingURL: null, list: [], all: [], mineMissing: false, usage: '', fetchedAt: Date.now() }
+async function evaluate ({ store, settings, dir, detail = 'all', timeoutS = 12, origin = null }) {
+  const out = { dir, ok: false, error: null, landingURL: null, list: [], all: [], mineMissing: false, fromHere: false, hereNote: null, usage: '', fetchedAt: Date.now() }
   const { from, to } = endsFor(settings, dir)
   if (!from || !to) { out.error = '앱에서 집·회사 위치를 먼저 지정해 주세요'; return out }
   const ses = createSession(store, timeoutS)
+  const fromName = dir === 'toWork' ? '집' : '회사'
+  const toPoint = { ...to, name: dir === 'toWork' ? '회사' : '집' }
   try {
-    const r = await ses.routes({ ...from, name: dir === 'toWork' ? '집' : '회사' }, { ...to, name: dir === 'toWork' ? '회사' : '집' })
+    let pinned = settings.routes[dir]
+    let r = null
+    let c = null
+    if (origin && pinned) {
+      try {
+        const here = await ses.routes({ ...origin, name: '지금 위치' }, toPoint)
+        const m = R.matchFromHere(here.routes, pinned)
+        if (m) {
+          r = here
+          pinned = m.pinned
+          c = R.choices(here.routes, pinned, m.route)
+          c.list.forEach(ch => { if (ch.route === m.route) ch.labels.splice(1, 0, '지금 위치에서') })
+          out.fromHere = true
+        } else out.hereNote = '지금 위치에서는 내 경로와 같은 경로가 없어 ' + fromName + ' 기준으로 보여 드려요'
+      } catch (e) {
+        out.hereNote = '지금 위치에서 조회가 안 돼(' + clean(e) + ') ' + fromName + ' 기준으로 보여 드려요'
+      }
+    }
+    if (!r) {
+      r = await ses.routes({ ...from, name: fromName }, toPoint)
+      c = R.choices(r.routes, pinned)
+    }
     out.landingURL = r.landingURL
     out.all = r.routes
-    const pinned = settings.routes[dir]
-    const c = R.choices(r.routes, pinned)
     out.mineMissing = c.mineMissing
     const pinFor = ch => ch.labels.includes('내 경로') ? pinned : null
     const targets = detail === 'main' ? c.list.slice(0, 1) : c.list
@@ -465,4 +528,4 @@ async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.n
   }
 }
 
-module.exports = { sameStopCandidates, stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+module.exports = { situation, sameStopCandidates, stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
