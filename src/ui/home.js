@@ -161,12 +161,13 @@ function mineCard (settings, dir, state) {
   const pinned = settings.routes[dir]
   const label = R.DIR_LABEL[dir]
   const rows = []
-  rows.push(`<div class="row" data-a="unpin"><span>내 경로</span><span class="sp"></span><span class="v">${pinned ? esc(pinned.summary) : '미지정'}</span>${ICON.chevron}</div>`)
+  rows.push(`<div class="row" data-a="unpin"><span>내 경로${pinned ? '<div class="tiny">누르면 다른 경로로 바꾸기·해제</div>' : ''}</span><span class="sp"></span><span class="v">${pinned ? esc(pinned.summary) : '미지정'}</span>${ICON.chevron}</div>`)
   if (pinned) {
     pinned.legs.forEach((leg, i) => {
       if (leg.type !== 'BUS') return
       const extra = (leg.extraStops || []).length
-      rows.push(`<div class="row" data-a="bus:${i}"><span>버스 · ${esc(leg.from)}${extra ? ` <span class="tiny">(+${extra}곳 묶음)</span>` : ''}</span><span class="sp"></span><span class="v">${esc(leg.names.join(' · ') || '–')}</span>${ICON.chevron}</div>`)
+      const nos = R.legStops(leg).map(x => x.no).filter(Boolean).join('+')
+      rows.push(`<div class="row" data-a="bus:${i}"><span>버스 · ${esc(leg.from)}<div class="tiny">${nos ? esc(nos) + (extra ? ` (${extra + 1}곳 묶음)` : '') + ' · ' : ''}누르면 버스 빼기·정류장 바꾸기·묶음 풀기</div></span><span class="sp"></span><span class="v">${esc(leg.names.join(' · ') || '–')}</span>${ICON.chevron}</div>`)
     })
   }
   return `<div class="card"><div class="h">${label} 내 경로<small>알림·위젯에 나오는 경로</small></div>${rows.join('')}
@@ -358,7 +359,7 @@ async function runHome (env, act, dir, section) {
       else if (name === 'legacy') await act.legacy()
       else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await loadRoute()
       else if (name === 'choice') { if (await act.choice(state, Number(arg))) await reloadAll() } else if (name === 'bus') { const k = act.routeKey(); await act.bus(state, Number(arg)); if (act.routeKey() !== k) await loadRoute() }
-      else if (name === 'pickAll') { if (await act.pickAll(state)) await reloadAll() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await reloadAll() } else if (name === 'kakao') await act.kakao(state)
+      else if (name === 'pickAll') { if (await act.pickAll(state)) await reloadAll() } else if (name === 'unpin') { if (await act.unpin(state)) await reloadAll() } else if (name === 'kakao') await act.kakao(state)
       else if (name === 'notify') state.last = await act.notify(state.dir)
     }
     return { dir: state.dir }

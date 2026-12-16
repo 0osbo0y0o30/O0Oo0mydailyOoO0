@@ -1,4 +1,4 @@
-// My Daily 0.9.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.9.1 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -2463,10 +2463,12 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
   const all = []
   for (const n of [...current, ...kakaoNames, ...stopNames]) if (n && !all.includes(n)) all.push(n)
   const sel = new Set(current)
+  // 직접 넣은 버스: 카카오 경로에도, 정류장 노선 목록에도 없는 것 → 해제하면 목록에서도 지운다
+  const manual = n => stopNames.length > 0 && !kakaoNames.includes(n) && !stopNames.includes(n)
   const where = stops.map(s => s.name + (s.no ? ` (${s.no})` : '')).join(', ')
   for (;;) {
-    const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}${stopNames.length && !stopNames.includes(n) ? ' · 이 번호 도착정보 없음' : ''}`), '+ 목록에 없는 버스 직접 입력']
-    const msg = `${from} 에서 탈 버스를 모두 고르세요. 고른 버스 중 먼저 도착하는 차로 계산해요.` +
+    const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}${manual(n) ? ' · 직접 입력 (누르면 지우기)' : stopNames.length && !stopNames.includes(n) ? ' · 이 번호 도착정보 없음' : ''}`), '+ 목록에 없는 버스 직접 입력']
+    const msg = `${from} 에서 탈 버스를 모두 고르세요. ● 누르면 빼고 ○ 누르면 넣어요. 다 고르면 맨 위 "완료".\n고른 버스 중 먼저 도착하는 차로 계산해요.` +
       (stop ? `\n조회 정류장: ${where}\n타는 버스가 목록에 없으면 정류장 번호가 다를 수 있어요 → "정류장 바꾸기"나 "같은 정류장 묶기"` : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
     const i = await U(env).choose('탈 버스 고르기', opts, msg)
     if (i < 0) return null
@@ -2483,57 +2485,95 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
       continue
     }
     const n = all[i - 1]
-    if (sel.has(n)) sel.delete(n)
-    else sel.add(n)
+    if (sel.has(n)) {
+      sel.delete(n)
+      if (manual(n)) all.splice(all.indexOf(n), 1)
+    } else sel.add(n)
   }
 }
 
-/** 내 경로 버스 구간 메뉴: 탈 버스 고르기 / 같은 정류장 묶기 / 묶음 해제 */
+const WIDGET_HINT = '\n\n위젯은 다음 갱신 때 바뀌어요. 바로 보려면 위젯 오른쪽 아래 ⟳ 를 누르세요.'
+
+/**
+ * 내 경로 버스 구간 메뉴. 지금 설정을 보여 주고, 바꾸기·빼기·풀기를 각각 따로 고를 수 있게 한다.
+ * @returns {Promise<boolean>} 바뀌었는지
+ */
 async function busLegMenu (env, state, i) {
-  const leg = env.settings().routes[state.dir].legs[i]
+  const route = env.settings().routes[state.dir]
+  const leg = route && route.legs[i]
+  if (!leg || leg.type !== 'BUS') return false
   const extra = leg.extraStops || []
-  const opts = ['탈 버스 고르기', '정류장 바꾸기 (번호로 고르기)']
-  if (leg.stop) opts.push('같은 정류장 묶기 (번호가 나뉜 곳)')
-  if (extra.length) opts.push('묶은 정류장 풀기')
   const no = s => s.no ? ` (${s.no})` : ''
-  const msg = leg.stop ? `조회하는 정류장: ${R.legStops(leg).map(s => s.name + no(s)).join(', ')}` : '정류장을 찾지 못한 구간이에요'
-  const k = await U(env).choose(`버스 · ${leg.from}`, opts, msg)
-  if (k < 0) return
+  const ui = U(env)
+  const opts = []
+  const acts = []
+  const add = (label, fn) => { opts.push(label); acts.push(fn) }
   const save = fn => { const n = env.settings(); n.routes[state.dir] = fn(n.routes[state.dir]); env.saveSettings(n) }
-  if (opts[k] === '탈 버스 고르기') {
+
+  add(`탈 버스 고르기 (지금 ${leg.names.join('·') || '없음'})`, async () => {
     const kakao = R.busCandidates(state.result && state.result.all, leg.from, leg.to)
     const names = await pickBuses(env, leg.from, R.legStops(leg), leg.names, kakao)
-    if (names) save(p => R.setLegNames(p, i, names))
-  } else if (opts[k] === '정류장 바꾸기 (번호로 고르기)') {
+    if (!names) return false
+    save(p => R.setLegNames(p, i, names))
+    await ui.notice('저장했어요', `탈 버스: ${names.join(', ')}` + WIDGET_HINT)
+    return true
+  })
+  // 버스가 둘 이상이면 하나씩 바로 빼기 (직접 넣은 버스 포함)
+  if (leg.names.length > 1) {
+    for (const n of leg.names) {
+      add(`버스 빼기: ${n}`, async () => {
+        save(p => R.setLegNames(p, i, leg.names.filter(x => x !== n)))
+        await ui.notice('뺐어요', `${n} 을(를) 뺐어요. 남은 버스: ${leg.names.filter(x => x !== n).join(', ')}` + WIDGET_HINT)
+        return true
+      })
+    }
+  }
+  add('정류장 바꾸기 (번호로 고르기)', async () => {
     let r
-    try { r = await F.searchBusStops(env.store, leg.from.replace(/\.\S*$/, ''), null, 40) } catch (e) { await U(env).notice('찾지 못했어요', Sec.safeMessage(e)); return }
+    try { r = await F.searchBusStops(env.store, leg.from.replace(/\.\S*$/, ''), null, 40) } catch (e) { await ui.notice('찾지 못했어요', Sec.safeMessage(e)); return false }
     const list = r.stops.filter(s => !leg.stop || !(s.provider === leg.stop.provider && s.id === leg.stop.id)).sort((a, b) => String(a.no).localeCompare(String(b.no)))
-    if (!list.length) { await U(env).notice('다른 정류장이 없어요', r.stops.length ? '같은 이름의 다른 번호가 없어요.' : (r.errors.join(', ') || '검색 결과 없음')); return }
-    const j = await U(env).choose('정류장 고르기', list.map(s => `${s.name}${no(s)} · ${s.region}`),
-      `지금: ${leg.stop ? leg.stop.name + no(leg.stop) : '없음'}\n카카오맵 경로에 나온 정류장 번호(예: 정류장 이름 옆 다섯 자리)와 같은 것을 고르세요.`)
-    if (j < 0) return
+    if (!list.length) { await ui.notice('다른 정류장이 없어요', r.stops.length ? '같은 이름의 다른 번호가 없어요.' : (r.errors.join(', ') || '검색 결과 없음')); return false }
+    const j = await ui.choose('정류장 고르기', list.map(s => `${s.name}${no(s)} · ${s.region}`),
+      `지금: ${leg.stop ? leg.stop.name + no(leg.stop) : '없음'}\n카카오맵 경로에 나온 정류장 번호(예: 정류장 이름 옆 다섯 자리)와 같은 것을 고르세요.` + (extra.length ? '\n바꾸면 묶은 정류장은 풀려요.' : ''))
+    if (j < 0) return false
     const s = list[j]
     save(p => { const c = JSON.parse(JSON.stringify(p)); c.legs[i].stop = { provider: s.provider, id: s.id, name: s.name, no: s.no }; c.legs[i].extraStops = []; return R.cleanPinned(c) })
-    await U(env).notice('바꿨어요', `${s.name}${no(s)} 의 도착정보로 조회해요. 탈 버스가 맞는지 "탈 버스 고르기"에서 확인하세요.`)
-  } else if (opts[k] === '묶은 정류장 풀기') {
-    save(p => R.setLegStops(p, i, []))
-    await U(env).notice('풀었어요', `이제 ${leg.stop.name}${no(leg.stop)} 만 조회해요.`)
-  } else {
-    let r
-    try { r = await F.sameStopCandidates(env.store, leg.stop) } catch (e) { await U(env).notice('찾지 못했어요', Sec.safeMessage(e)); return }
-    const cand = r.list.filter(s => !extra.some(x => x.provider === s.provider && x.id === s.id))
-    if (!cand.length) {
-      await U(env).notice('묶을 정류장이 없어요', `"${leg.stop.name}" 과 이름이 같은 다른 번호가 80m 안에 없어요.` + (r.errors.length ? `\n(${r.errors.join(', ')})` : ''))
-      return
-    }
-    const routesText = s => !s.routes ? '노선 조회 실패' : s.routes.slice(0, 4).map(x => x.route + (x.dest ? `→${x.dest}` : '')).join(', ') + (s.routes.length > 4 ? ` 외 ${s.routes.length - 4}` : '')
-    const j = await U(env).choose('같은 정류장 고르기', cand.map(s => `${s.name}${no(s)}${s.distance != null ? ' · ' + Math.round(s.distance) + 'm' : ''} — ${routesText(s)}`),
-      `지금 정류장: ${leg.stop.name}${no(leg.stop)}\n길 건너편도 같은 이름이라 섞여 나와요. 노선 방향(→)이 지금 정류장과 같은지, 카카오맵의 정류장 번호와 같은지 확인하고 고르세요.`)
-    if (j < 0) return
-    const s = cand[j]
-    save(p => R.setLegStops(p, i, [...extra, { provider: s.provider, id: s.id, name: s.name, no: s.no }]))
-    await U(env).notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 도착하는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.`)
+    await ui.notice('바꿨어요', `${s.name}${no(s)} 의 도착정보로 조회해요. 탈 버스가 맞는지 "탈 버스 고르기"에서 확인하세요.` + WIDGET_HINT)
+    return true
+  })
+  if (leg.stop && extra.length < 2) {
+    add('같은 정류장 묶기 (번호가 나뉜 곳)', async () => {
+      let r
+      try { r = await F.sameStopCandidates(env.store, leg.stop) } catch (e) { await ui.notice('찾지 못했어요', Sec.safeMessage(e)); return false }
+      const cand = r.list.filter(s => !extra.some(x => x.provider === s.provider && x.id === s.id))
+      if (!cand.length) {
+        await ui.notice('묶을 정류장이 없어요', `"${leg.stop.name}" 과 이름이 같은 다른 번호가 80m 안에 없어요.` + (r.errors.length ? `\n(${r.errors.join(', ')})` : ''))
+        return false
+      }
+      const routesText = s => !s.routes ? '노선 조회 실패' : s.routes.slice(0, 4).map(x => x.route + (x.dest ? `→${x.dest}` : '')).join(', ') + (s.routes.length > 4 ? ` 외 ${s.routes.length - 4}` : '')
+      const j = await ui.choose('같은 정류장 고르기', cand.map(s => `${s.name}${no(s)}${s.distance != null ? ' · ' + Math.round(s.distance) + 'm' : ''} — ${routesText(s)}`),
+        `지금 정류장: ${leg.stop.name}${no(leg.stop)}\n길 건너편도 같은 이름이라 섞여 나와요. 노선 방향(→)이 지금 정류장과 같은지, 카카오맵의 정류장 번호와 같은지 확인하고 고르세요.`)
+      if (j < 0) return false
+      const s = cand[j]
+      save(p => R.setLegStops(p, i, [...extra, { provider: s.provider, id: s.id, name: s.name, no: s.no }]))
+      await ui.notice('묶었어요', `${leg.stop.name}${no(leg.stop)} 과 ${s.name}${no(s)} 의 도착정보를 합쳐서 먼저 도착하는 차로 계산해요. 이 정류장에만 서는 버스는 "탈 버스 고르기"에서 추가하세요.` + WIDGET_HINT)
+      return true
+    })
   }
+  // 묶은 정류장은 하나씩 풀기
+  for (const x of extra) {
+    add(`묶음 풀기: ${x.name}${no(x)}`, async () => {
+      save(p => R.setLegStops(p, i, extra.filter(y => !(y.provider === x.provider && y.id === x.id))))
+      await ui.notice('풀었어요', `이제 ${R.legStops({ stop: leg.stop, extraStops: extra.filter(y => y !== x) }).map(s => s.name + no(s)).join(', ')} 만 조회해요.` + WIDGET_HINT)
+      return true
+    })
+  }
+  const msg = leg.stop
+    ? `조회하는 정류장: ${R.legStops(leg).map(s => s.name + no(s)).join(', ')}\n탈 버스: ${leg.names.join(', ') || '없음'}`
+    : '정류장을 찾지 못한 구간이에요. "정류장 바꾸기"로 골라 주세요.'
+  const k = await ui.choose(`버스 · ${leg.from}`, opts, msg)
+  if (k < 0) return false
+  return acts[k]()
 }
 
 /** 카카오 경로 하나를 이 방향의 "내 경로"로 저장 */
@@ -2583,6 +2623,19 @@ async function choiceMenu (env, state, ch) {
   if (i < 0) return false
   if (opts[i] === '카카오맵에서 열기') { Safari.open(kakao); return false }
   return pin(env, state.dir, ch.route, state.result && state.result.all)
+}
+
+/** "내 경로" 줄: 다른 경로로 바꾸기 / 해제. 바뀌면 true */
+async function mineMenu (env, state) {
+  const ui = U(env)
+  const pinned = env.settings().routes[state.dir]
+  if (!pinned) { await ui.notice('내 경로가 없어요', '위 경로 카드를 누르거나 "전체 경로에서 고르기"로 지정하세요.'); return false }
+  const i = await ui.choose(`${R.DIR_LABEL[state.dir]} 내 경로`, ['전체 경로에서 다시 고르기', '내 경로 해제'], pinned.summary + '\n버스·정류장만 바꾸려면 아래 "버스 · 정류장" 줄을 누르세요.')
+  if (i < 0) return false
+  if (i === 0) return pickFromAll(env, state)
+  if (!await ui.confirm('내 경로 해제', pinned.summary, '해제', true)) return false
+  const n = env.settings(); n.routes[state.dir] = null; env.saveSettings(n)
+  return true
 }
 
 async function pickFromAll (env, state) {
@@ -2705,11 +2758,8 @@ function render (env, table, state) {
   K.header(table, `${dirLabel} 내 경로`)
   K.kv(table, '내 경로', pinned ? pinned.summary : '미지정', {
     tone: pinned ? 'ink' : 'sub',
-    note: pinned ? '알림·위젯에 이 경로가 나와요. 누르면 해제' : '위 경로를 누르거나 아래에서 골라 지정',
-    onSelect: run(async () => {
-      if (!pinned) return
-      if (await K.confirm('내 경로 해제', pinned.summary, '해제', true)) { const n = env.settings(); n.routes[state.dir] = null; env.saveSettings(n) }
-    })
+    note: pinned ? '알림·위젯에 이 경로가 나와요. 누르면 바꾸기·해제' : '위 경로를 누르거나 아래에서 골라 지정',
+    onSelect: async () => { if (await mineMenu(env, state)) await load(env, table, state); else render(env, table, state) }
   })
   if (pinned) {
     pinned.legs.forEach((leg, i) => {
@@ -2835,20 +2885,22 @@ async function dayMenu (env) {
     '재택 (출퇴근 알림 끔)',
     '출장 (출퇴근 알림 끔)',
     '휴일 근무 (쉬는 날에도 출퇴근)',
-    day.leave ? `연차·휴가 기간 지우기 (${day.leave.from} ~ ${day.leave.to})` : '연차·휴가 기간 정하기'
+    day.leave ? `연차·휴가 기간 바꾸기 (${day.leave.from} ~ ${day.leave.to})` : '연차·휴가 기간 정하기'
   ]
+  if (day.leave) opts.push('연차·휴가 기간 지우기')
   const now = D.STATUS[day.status] + (day.status === 'overtime' && day.endAt != null ? ' ' + D.hhmm(day.endAt) : '')
   const i = await ui.choose('오늘 근무', opts, `지금: ${now}\n하루짜리 상태는 내일 자동으로 돌아가요`)
   if (i < 0) return false
+  if (i === 8) {
+    if (!await ui.confirm('휴가 기간 지우기', `${day.leave.from} ~ ${day.leave.to}`, '지우기', true)) return false
+    env.store.saveDay({ ...day, leave: null })
+    return true
+  }
   if (i === 7) {
-    if (day.leave) {
-      if (!await ui.confirm('휴가 기간 지우기', `${day.leave.from} ~ ${day.leave.to}`, '지우기', true)) return false
-      env.store.saveDay({ ...day, leave: null })
-      return true
-    }
-    const from = D.parseDateInput(await ui.ask('휴가 첫날', '예: 12-24 (연도 없으면 올해)', today.slice(5)), today)
+    const cur = day.leave || { from: today, to: today }
+    const from = D.parseDateInput(await ui.ask('휴가 첫날', '예: 12-24 (연도 없으면 올해)', cur.from.slice(5)), today)
     if (!from) { await ui.notice('날짜를 12-24 처럼 넣어 주세요'); return false }
-    const to = D.parseDateInput(await ui.ask('휴가 마지막 날', '하루면 첫날과 같게', from.slice(5)), from)
+    const to = D.parseDateInput(await ui.ask('휴가 마지막 날', '하루면 첫날과 같게', (cur.to >= from ? cur.to : from).slice(5)), from)
     if (!to || to < from) { await ui.notice('마지막 날은 첫날과 같거나 뒤여야 해요'); return false }
     env.store.saveDay({ ...day, leave: { from, to } })
     return true
@@ -2913,13 +2965,7 @@ function homeActions (env) {
     choice: (state, i) => state.result && state.result.list[i] ? choiceMenu(env, state, state.result.list[i]) : false,
     bus: (state, i) => busLegMenu(env, state, i),
     pickAll: state => pickFromAll(env, state),
-    async unpin (dir) {
-      const pinned = env.settings().routes[dir]
-      if (!pinned) { await U(env).notice('내 경로가 없어요', '위 경로 카드를 누르거나 "전체 경로에서 고르기"로 지정하세요.'); return false }
-      if (!await U(env).confirm('내 경로 해제', pinned.summary, '해제', true)) return false
-      const n = env.settings(); n.routes[dir] = null; env.saveSettings(n)
-      return true
-    },
+    unpin: state => mineMenu(env, state),
     async kakao (state) {
       const u = kakaoOf(state)
       if (u) Safari.open(u)
@@ -3163,12 +3209,13 @@ function mineCard (settings, dir, state) {
   const pinned = settings.routes[dir]
   const label = R.DIR_LABEL[dir]
   const rows = []
-  rows.push(`<div class="row" data-a="unpin"><span>내 경로</span><span class="sp"></span><span class="v">${pinned ? esc(pinned.summary) : '미지정'}</span>${ICON.chevron}</div>`)
+  rows.push(`<div class="row" data-a="unpin"><span>내 경로${pinned ? '<div class="tiny">누르면 다른 경로로 바꾸기·해제</div>' : ''}</span><span class="sp"></span><span class="v">${pinned ? esc(pinned.summary) : '미지정'}</span>${ICON.chevron}</div>`)
   if (pinned) {
     pinned.legs.forEach((leg, i) => {
       if (leg.type !== 'BUS') return
       const extra = (leg.extraStops || []).length
-      rows.push(`<div class="row" data-a="bus:${i}"><span>버스 · ${esc(leg.from)}${extra ? ` <span class="tiny">(+${extra}곳 묶음)</span>` : ''}</span><span class="sp"></span><span class="v">${esc(leg.names.join(' · ') || '–')}</span>${ICON.chevron}</div>`)
+      const nos = R.legStops(leg).map(x => x.no).filter(Boolean).join('+')
+      rows.push(`<div class="row" data-a="bus:${i}"><span>버스 · ${esc(leg.from)}<div class="tiny">${nos ? esc(nos) + (extra ? ` (${extra + 1}곳 묶음)` : '') + ' · ' : ''}누르면 버스 빼기·정류장 바꾸기·묶음 풀기</div></span><span class="sp"></span><span class="v">${esc(leg.names.join(' · ') || '–')}</span>${ICON.chevron}</div>`)
     })
   }
   return `<div class="card"><div class="h">${label} 내 경로<small>알림·위젯에 나오는 경로</small></div>${rows.join('')}
@@ -3360,7 +3407,7 @@ async function runHome (env, act, dir, section) {
       else if (name === 'legacy') await act.legacy()
       else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await loadRoute()
       else if (name === 'choice') { if (await act.choice(state, Number(arg))) await reloadAll() } else if (name === 'bus') { const k = act.routeKey(); await act.bus(state, Number(arg)); if (act.routeKey() !== k) await loadRoute() }
-      else if (name === 'pickAll') { if (await act.pickAll(state)) await reloadAll() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await reloadAll() } else if (name === 'kakao') await act.kakao(state)
+      else if (name === 'pickAll') { if (await act.pickAll(state)) await reloadAll() } else if (name === 'unpin') { if (await act.unpin(state)) await reloadAll() } else if (name === 'kakao') await act.kakao(state)
       else if (name === 'notify') state.last = await act.notify(state.dir)
     }
     return { dir: state.dir }
