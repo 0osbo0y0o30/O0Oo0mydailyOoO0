@@ -23,6 +23,7 @@ const K = require('./ui/kit')
 const F = require('./fetch')
 const R = require('./route')
 const W = require('./weather')
+const { kakaoRouteURL } = require('./placeLink')
 const Q = require('./transit/quota')
 const { skipReasonOf } = require('./holidays')
 const { seoulDateKey } = require('./time')
@@ -81,7 +82,10 @@ async function notify (dir, title, body) {
 
 async function widgetView (store, dir, family) {
   const settings = store.loadSettings()
-  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, tap: settings.widgetTap }
+  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, kakaoURL: null, tap: settings.widgetTap }
+  // 카카오맵 앱 길찾기 주소 (공식 URL Scheme). 웹 주소(landingURL)는 위젯에서 열리지 않을 때가 있어 앱 주소를 우선
+  const ends = F.endsFor(settings, dir)
+  v.kakaoURL = kakaoRouteURL(ends.from, ends.to)
   // 날씨는 큰 위젯(세로로 긴 위젯 포함)에만
   const weather = family === 'large' || /^extraLarge/.test(family || '')
     ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)

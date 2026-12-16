@@ -1,7 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { parseCoordinates, firstUrl, mercatorToWgs84 } = require('../src/placeLink')
+const { parseCoordinates, firstUrl, mercatorToWgs84, kakaoRouteURL } = require('../src/placeLink')
 
 // 모두 임의 좌표 (개인 위치 아님)
 test('Apple 지도 링크 (공식 Unified Map URL 형식과 옛 형식)', () => {
@@ -39,4 +39,10 @@ test('좌표가 없으면 null, 링크 찾기', () => {
   assert.equal(parseCoordinates('https://naver.me/xyz'), null)
   assert.equal(parseCoordinates(''), null)
   assert.equal(firstUrl('공유합니다 https://maps.apple/p/AbC 확인'), 'https://maps.apple/p/AbC')
+})
+
+test('카카오맵 앱 대중교통 길찾기 주소 (공식 URL Scheme)', () => {
+  assert.equal(kakaoRouteURL({ lat: 37.5, lon: 127 }, { lat: 37.6, lon: 127.1 }), 'kakaomap://route?sp=37.500000,127.000000&ep=37.600000,127.100000&by=publictransit')
+  assert.equal(kakaoRouteURL(null, { lat: 37.6, lon: 127.1 }), null)
+  assert.equal(kakaoRouteURL({ lat: 0, lon: 0 }, { lat: 37.6, lon: 127.1 }), null)
 })
