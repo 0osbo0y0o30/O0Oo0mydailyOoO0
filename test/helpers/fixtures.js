@@ -1,0 +1,39 @@
+'use strict'
+// 테스트용 가짜 Open-Meteo 응답 만들기
+const { msAtSeoul, addDays } = require('../../src/time')
+
+/**
+ * @param {string} firstDayKey  응답 첫날 (past_days=1 이면 어제)
+ * @param {number} days
+ * @param {(ms:number, hourOfDay:number, dayIndex:number) => object} fn 시간별 값 {T,F,P,R,C,W}
+ * @param {(dayKey:string) => object} [dailyFn] {hi, lo, uvmax}
+ */
+function forecastJson (firstDayKey, days, fn, dailyFn) {
+  const map = { T: 'temperature_2m', F: 'apparent_temperature', P: 'precipitation_probability', R: 'precipitation', C: 'weather_code', W: 'wind_speed_10m' }
+  const time = []; const H = {}
+  for (const name of Object.values(map)) H[name] = []
+  const daily = { time: [], temperature_2m_max: [], temperature_2m_min: [], uv_index_max: [] }
+  for (let d = 0; d < days; d++) {
+    const key = addDays(firstDayKey, d)
+    for (let h = 0; h < 24; h++) {
+      const ms = msAtSeoul(key, h * 60)
+      time.push(ms / 1000)
+      const v = { T: 5, F: 3, P: 0, R: 0, C: 0, W: 2, ...(fn ? fn(ms, h, d) : {}) }
+      for (const [k, name] of Object.entries(map)) H[name].push(v[k])
+    }
+    const dv = { hi: 10, lo: 0, uvmax: 3, ...(dailyFn ? dailyFn(key) : {}) }
+    daily.time.push(msAtSeoul(key, 0) / 1000)
+    daily.temperature_2m_max.push(dv.hi)
+    daily.temperature_2m_min.push(dv.lo)
+    daily.uv_index_max.push(dv.uvmax)
+  }
+  return { hourly: { time, ...H }, daily }
+}
+
+/** 서울 시각으로 Date 만들기 */
+function seoul (dateKey, hhmm) {
+  const [h, m] = hhmm.split(':').map(Number)
+  return new Date(msAtSeoul(dateKey, h * 60 + m))
+}
+
+module.exports = { forecastJson, seoul }

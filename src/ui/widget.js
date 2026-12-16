@@ -1,7 +1,8 @@
-// 홈 화면 위젯 — "내 경로" 하나만 (Scriptable 전역 사용: ListWidget, Color, Font, URLScheme)
+// 홈 화면 위젯 — "내 경로" 하나, 큰 위젯은 위에 날씨 2줄 (Scriptable 전역 사용: ListWidget, Color, Font, SFSymbol, URLScheme)
 // 규칙: 색만으로 상태를 구분하지 않는다(글자 병기), 이모지 없음.
 
 const R = require('../route')
+const W = require('../weather')
 const { formatTime } = require('../time')
 
 const PALETTE = {
@@ -10,7 +11,10 @@ const PALETTE = {
   sub: ['#6C6C70', '#AEAEB2'],
   accent: ['#4B49C9', '#8E8CFF'],
   caution: ['#7A5600', '#FFD60A'],
-  danger: ['#C4231A', '#FF6961']
+  danger: ['#C4231A', '#FF6961'],
+  warm: ['#B24A00', '#FF9F0A'],
+  cold: ['#0A5BC4', '#64B5FF'],
+  same: ['#6C6C70', '#AEAEB2']
 }
 
 function color (name) {
@@ -29,12 +33,48 @@ function text (parent, s, size, weight, tone, lines = 1) {
 
 const hm = ms => formatTime(new Date(ms))
 
+function symbol (parent, name, size, tone) {
+  const sym = SFSymbol.named(name) || SFSymbol.named('questionmark.circle')
+  sym.applyFont(Font.systemFont(size))
+  const img = parent.addImage(sym.image)
+  img.imageSize = new Size(size + 2, size + 2)
+  img.tintColor = color(tone || 'ink')
+  return img
+}
+
+/** 큰 위젯 날씨 2줄: '3° 맑음 · 오늘 최고 8° 최저 -2°' / '어제보다 4°C 추워요 · 우산 필요 없음' */
+function weatherRows (w, wx) {
+  if (!wx || !wx.ok) {
+    text(w, '날씨 조회 불가' + (wx && wx.error ? ` (${wx.error})` : ''), 12, null, 'sub')
+    return
+  }
+  const b = wx.brief
+  const r1 = w.addStack()
+  r1.centerAlignContent()
+  symbol(r1, b.now.sky.symbol, 16, 'ink')
+  r1.addSpacer(6)
+  text(r1, W.deg(b.now.temp), 20, 'bold', 'ink')
+  r1.addSpacer(6)
+  text(r1, `${b.now.sky.word} · ${b.dayLabel} 최고 ${W.deg(b.hi)} 최저 ${W.deg(b.lo)}`, 13, null, 'sub')
+  const r2 = w.addStack()
+  r2.centerAlignContent()
+  const h = b.headline
+  symbol(r2, h.tone === 'warm' ? 'arrow.up' : h.tone === 'cold' ? 'arrow.down' : 'equal', 11, h.tone)
+  r2.addSpacer(4)
+  text(r2, h.text, 13, 'semibold', h.tone)
+  r2.addSpacer(6)
+  symbol(r2, b.umbrella.symbol, 11, b.umbrella.level >= 2 ? 'cold' : 'sub')
+  r2.addSpacer(3)
+  text(r2, b.umbrella.label, 13, b.umbrella.level >= 1 ? 'semibold' : null, b.umbrella.level >= 1 ? 'ink' : 'sub')
+}
+
 /**
  * @param {object} v
  * @param {'toWork'|'toHome'} v.dir
  * @param {string|null} v.message 경로 대신 보여 줄 안내 (내 경로 없음·오류)
  * @param {{plan, route}|null} v.mine
  * @param {number} v.fetchedAt
+ * @param {object|null} v.weather 큰 위젯용 { ok, brief, fetchedAt, stale, error }
  * @param {string} family small|medium|large
  */
 function buildWidget (v, family) {
@@ -43,6 +83,11 @@ function buildWidget (v, family) {
   const base = URLScheme.forRunningScript()
   w.url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir
   const small = family === 'small'
+  const large = family === 'large'
+  if (large) {
+    weatherRows(w, v.weather)
+    w.addSpacer(8)
+  }
   text(w, `${R.DIR_LABEL[v.dir]} · 내 경로`, small ? 12 : 13, 'semibold', 'accent')
   w.addSpacer(small ? 4 : 6)
 
@@ -60,16 +105,17 @@ function buildWidget (v, family) {
     }
     if (!small) {
       w.addSpacer(6)
-      const max = family === 'large' ? 6 : 3
+      const max = large ? 5 : 3
       for (const l of p.legs.slice(0, max)) text(w, R.legLine(l), 13, null, l.kind === 'realtime' ? 'ink' : 'sub')
-      if (family === 'large') {
+      if (large) {
         w.addSpacer(6)
         text(w, v.mine.route.summary, 12, null, 'sub', 2)
       }
     }
   }
   w.addSpacer()
-  text(w, `${hm(v.fetchedAt)} 조회 · 갱신은 iOS가 정해요`, 10, null, 'sub')
+  const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
+  text(w, `교통 ${hm(v.fetchedAt)}${wx} 조회 · 갱신은 iOS가 정해요`, 10, null, 'sub')
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)
   return w

@@ -8,6 +8,13 @@ const os = require('os')
 const path = require('path')
 const vm = require('vm')
 
+const W = require('../src/weather')
+const { forecastJson } = require('./helpers/fixtures')
+const { seoulDateKey, addDays } = require('../src/time')
+
+// 어제부터 3일치, 오늘 하루 종일 비 → 시각과 상관없이 우산 판단이 나온다
+const TODAY = seoulDateKey(new Date())
+const FORECAST = forecastJson(addDays(TODAY, -1), 3, (ms, h, d) => ({ T: d === 0 ? 9 : 2, F: d === 0 ? 7 : -1, P: d >= 1 ? 80 : 0, R: d >= 1 ? 2 : 0, C: d >= 1 ? 63 : 0 }))
 const BUNDLE = fs.readFileSync(path.join(__dirname, '..', 'dist', 'mydaily.js'), 'utf8')
 const KEYS = {
   'mydaily.key.kakao': 'a1b2c3d4'.repeat(4),
@@ -29,9 +36,10 @@ const KAKAO = {
 }
 
 function apiResponse (url) {
+  if (url.startsWith('https://api.open-meteo.com/v1/forecast')) return FORECAST
   if (url.includes('dapi.kakao.com/v2/routing/publictraffic')) return KAKAO
   if (url.includes('dapi.kakao.com/v2/local/search')) return { documents: [{ id: '1', place_name: '테스트 회사', road_address_name: '어딘가로 1', x: '127.1', y: '37.6' }] }
-  if (url.includes('getStationByUid')) return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ rtNm: '5530', adirection: '사당', arrmsg1: '6분후[3번째 전]', arrmsg2: '15분후[8번째 전]' }, { rtNm: '9000', arrmsg1: '2분후[1번째 전]' }] } }
+  if (url.includes('getStationByUid')) return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ rtNm: '5530', adirection: '중앙', arrmsg1: '6분후[3번째 전]', arrmsg2: '15분후[8번째 전]' }, { rtNm: '9000', arrmsg1: '2분후[1번째 전]' }] } }
   if (url.includes('getStationByName')) return { msgHeader: { headerCd: '0' }, msgBody: { itemList: [{ arsId: '22001', stNm: '앞정류장', tmX: '127.0', tmY: '37.5' }, { arsId: '22002', stNm: '앞정류장', tmX: '127.01', tmY: '37.51' }] } }
   if (url.includes('swopenAPI.seoul.go.kr') && url.includes(encodeURIComponent('환승'))) {
     return { realtimeArrivalList: [
@@ -84,9 +92,20 @@ function makeEnv ({ mode, inApp, libDir, shortcutParameter, widgetParameter, que
     async presentSheet () { return sheet.length ? sheet.shift() : -1 }
   }
   class ListWidget {
-    constructor () { this.texts = []; out.widget = this }
+    constructor () { this.texts = []; this.symbols = []; out.widget = this }
     addText (t) { this.texts.push(t); return {} }
     addSpacer () {}
+    addStack () {
+      const row = []
+      this.texts.push(row)
+      const w = this
+      return {
+        addText (t) { row.push(t); return {} },
+        addImage (img) { w.symbols.push(img.name); return {} },
+        addSpacer () {},
+        centerAlignContent () {}
+      }
+    }
   }
   const fm = {
     joinPath: (a, b) => path.join(a, b),
@@ -107,6 +126,8 @@ function makeEnv ({ mode, inApp, libDir, shortcutParameter, widgetParameter, que
     Notification,
     Color: Object.assign(function Color (hex) { this.hex = hex }, { dynamic: (a, b) => ({ a, b }) }),
     Font: { boldSystemFont: () => ({}), systemFont: () => ({}), semiboldSystemFont: () => ({}) },
+    SFSymbol: { named: name => ({ image: { name }, applyFont () {} }) },
+    Size: function Size (w, h) { this.w = w; this.h = h },
     URLScheme: { forRunningScript: () => 'scriptable:///run/My%20Daily' },
     Script: { setWidget () {}, setShortcutOutput: v => { out.shortcutOutput = v } },
     Safari: { open () {} },
@@ -150,21 +171,28 @@ function withSettings (s) {
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(s))
   return dir
 }
+const widgetText = w => w.texts.map(t => Array.isArray(t) ? t.join(' ') : t).join('\n')
 const tableText = t => t.rows.flatMap(r => r.cells.flatMap(c => [c.title, c.subtitle])).filter(Boolean).join('\n')
 const noKeys = s => { for (const v of Object.values(KEYS)) assert.ok(!s.includes(v), '키가 보임') }
 
 test('위젯: 내 경로가 없으면 지정 안내, 조회하지 않음', async () => {
   const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES }) })
   await e.run()
-  assert.match(e.out.widget.texts.join('\n'), /앱에서 출근 내 경로를 지정해 주세요/)
-  assert.equal(e.out.requests.length, 0)
+  assert.match(widgetText(e.out.widget), /앱에서 출근 내 경로를 지정해 주세요/)
+  // 경로는 조회하지 않음 (큰 위젯이라 날씨만)
+  assert.ok(e.out.requests.every(r => r.url.includes('open-meteo.com')))
 })
 
 test('위젯: 내 경로 하나만 실시간으로 (출발 시각·구간)', async () => {
   const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
   await e.run()
-  const t = e.out.widget.texts.join('\n')
+  const t = widgetText(e.out.widget)
   assert.match(t, /출근 · 내 경로/)
+  // 큰 위젯 위쪽 날씨 2줄: 기온·하늘·최고최저 / 어제 비교·우산
+  assert.match(t, /^2° 비 · (오늘|내일) 최고 10° 최저 0°$/m)
+  assert.match(t, /(어제보다 7°C 추워요|내일 아침은 오늘과 비슷해요) 우산 필요/)
+  assert.match(t, /교통 \d\d:\d\d · 날씨 \d\d:\d\d 조회/)
+  assert.ok(e.out.widget.symbols.includes('cloud.rain'))
   assert.match(t, /^\d\d:\d\d 출발$/m)
   assert.match(t, /버스 5530 · 앞정류장 \d\d:\d\d$/m)
   assert.match(t, /2호선 · 환승역 \d\d:\d\d$/m) // 실시간 (추정 아님)
@@ -275,7 +303,9 @@ test('앱: 처음 실행 (키·장소 없음)', async () => {
   assert.match(text, /경로 조회 불가 \(카카오 키를 먼저 넣어 주세요\)/)
   assert.match(text, /집\n미지정/)
   assert.match(text, /서울 실시간 지하철 인증키\n[^\n]*\n없음/)
-  assert.equal(e.out.requests.length, 0)
+  // 집·회사가 없으면 지금 위치로 날씨만 (키가 필요한 요청은 없음)
+  assert.ok(e.out.requests.every(r => r.url.includes('open-meteo.com')))
+  assert.match(text, /날씨\n지금 위치 기준/)
 })
 
 test('단축어 Run Script 는 앱 안에서 실행돼도(runsInApp) 앱 화면 대신 알림만', async () => {
@@ -300,4 +330,37 @@ test('새 Run Script 동작: Text 입력이 목록으로 와도 읽는다 (["퇴
   const d = makeEnv({ mode: 'shortcut', inApp: true, shortcutParameter: { text: '출근 force' }, libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
   await d.run()
   assert.equal(d.out.notifications[0].id, 'mydaily.route.toWork')
+})
+
+test('날씨: 알림에 우산 한 줄, 앱에 날씨 영역, 예보는 30분 동안 다시 쓴다', async () => {
+  const dir = withSettings({ places: PLACES, routes: { toWork: MINE } })
+  const e = makeEnv({ mode: 'shortcut', shortcutParameter: '출근 force', libDir: dir })
+  await e.run()
+  const body = e.out.notifications[0].body
+  const expect = W.notifyLine(W.parseForecast(FORECAST), Date.now(), 'toWork')
+  if (expect) assert.ok(body.split('\n').includes(expect), body)
+  else assert.doesNotMatch(body, /^날씨 /m)
+  assert.equal(e.out.requests.filter(r => r.url.includes('open-meteo')).length, 1)
+  assert.match(e.out.requests.find(r => r.url.includes('open-meteo')).url, /latitude=37\.500&longitude=127\.000/) // 집 좌표
+  assert.ok(fs.existsSync(path.join(dir, 'weather.json')))
+
+  const a = makeEnv({ mode: 'app', libDir: dir, query: { dir: 'toWork' } })
+  await a.run()
+  assert.equal(a.out.requests.filter(r => r.url.includes('open-meteo')).length, 0) // 캐시 사용
+  const text = tableText(a.out.table)
+  assert.match(text, /날씨\n집 기준/)
+  assert.match(text, /지금\n체감 -1°/)
+  assert.match(text, /우산\n[^\n]+\n우산 필요/)
+  assert.match(text, /추천\n/)
+  assert.match(text, /어제 값은 관측이 아닌 모델값/)
+})
+
+test('날씨를 못 받아도 경로 알림은 그대로 간다', async () => {
+  const e = makeEnv({ mode: 'shortcut', shortcutParameter: '출근 force', libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  const orig = FORECAST.hourly
+  FORECAST.hourly = null
+  try { await e.run() } finally { FORECAST.hourly = orig }
+  assert.equal(e.out.notifications.length, 1)
+  assert.match(e.out.notifications[0].body, /출발 → \d\d:\d\d 도착/)
+  assert.doesNotMatch(e.out.notifications[0].body, /^날씨 /m)
 })

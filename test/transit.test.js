@@ -11,7 +11,7 @@ const H = require('../src/holidays')
 // ── 공통 ──
 test('이름 비교: 역·공백·괄호를 무시한다', () => {
   assert.equal(C.normName('강남역 (2호선)'), '강남')
-  assert.ok(C.sameName('사당역', '사당'))
+  assert.ok(C.sameName('중앙역', '중앙'))
   assert.ok(C.sameName('판교역동편', '판교역 동편'))
   assert.ok(!C.sameName('강남', '강남구청'.slice(0, 1)))
 })
@@ -111,9 +111,9 @@ test('지하철: 서울 밖 역·키 오류', () => {
   assert.equal(a.ok, false)
   assert.ok(a.notCovered)
   assert.match(Sub.parseArrivals({ errorMessage: { code: 'INFO-100', message: '인증키' } }, NOW).error, /인증키/)
-  assert.equal(Sub.stationQueryName('사당역'), '사당')
+  assert.equal(Sub.stationQueryName('중앙역'), '중앙')
   assert.equal(Sub.stationQueryName('서울역'), '서울')
-  assert.match(Sub.arrivalUrl('k', '사당역'), /realtimeStationArrival\/0\/30\/%EC%82%AC%EB%8B%B9$/)
+  assert.match(Sub.arrivalUrl('k', '중앙역'), /realtimeStationArrival\/0\/30\/%EC%A4%91%EC%95%99$/)
 })
 
 // ── 버스 ──
@@ -126,7 +126,7 @@ test('서울 버스 도착 메시지 해석', () => {
 })
 
 test('서울 버스: JSON 응답 (ServiceResult 감싸기 유무 모두)', () => {
-  const item = { rtNm: '5530', adirection: '사당', arrmsg1: '4분후[2번째 전]', arrmsg2: '12분후[7번째 전]', isLast1: '0', isLast2: '1', firstTm: '0430', lastTm: '2310', term: '8' }
+  const item = { rtNm: '5530', adirection: '중앙', arrmsg1: '4분후[2번째 전]', arrmsg2: '12분후[7번째 전]', isLast1: '0', isLast2: '1', firstTm: '0430', lastTm: '2310', term: '8' }
   for (const j of [{ msgHeader: { headerCd: '0' }, msgBody: { itemList: [item, { rtNm: '9000', arrmsg1: '운행종료', arrmsg2: '운행종료' }] } }, { ServiceResult: { msgHeader: { headerCd: '0' }, msgBody: { itemList: item } } }]) {
     const r = B.parseSeoulArrivals(j)
     assert.equal(r[0].route, '5530')

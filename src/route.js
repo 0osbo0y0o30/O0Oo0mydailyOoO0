@@ -214,14 +214,16 @@ function parseInput (v) {
  * @param {Array} p.others 나머지 경로(카카오 예상만)
  * @param {boolean} p.mineMissing
  */
-function buildMessage ({ dir, nowMs, error, main, others, mineMissing }) {
+function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }) {
   const label = DIR_LABEL[dir]
   if (error || !main) {
-    return { title: `${label} 경로 · ${hm(nowMs)}`, body: '경로 조회 불가' + (error ? ` (${error})` : ''), ok: false }
+    const body = '경로 조회 불가' + (error ? ` (${error})` : '') + (weather ? '\n' + weather : '')
+    return { title: `${label} 경로 · ${hm(nowMs)}`, body, ok: false }
   }
   const lines = []
   if (mineMissing) lines.push('이번 조회에서 내 경로를 못 찾아 추천 경로로 보여 드려요')
   lines.push(headline(main.plan, nowMs))
+  if (weather) lines.push(weather)
   for (const l of main.plan.legs) lines.push(legLine(l))
   const o = (others || []).map(c => `${c.labels.join('·')} ${hm(nowMs + c.route.totalSec * 1000)}`)
   if (o.length) lines.push(`참고: ${o.join(' · ')} 도착 (카카오 예상)`)

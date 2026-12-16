@@ -1,4 +1,4 @@
-// My Daily 0.4.3 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.5.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -48,7 +48,7 @@ module.exports = { SETTINGS_VERSION, DEFAULT_SETTINGS, cleanPlace, mergeSettings
 
   },
   "fetch": function (module, exports, require) {
-// 경로·버스·지하철·공휴일 데이터 가져오기 (Scriptable 전역 사용: Request, Timer, Location)
+// 경로·버스·지하철·공휴일·날씨 데이터 가져오기 (Scriptable 전역 사용: Request, Timer, Location)
 //
 // - 키는 secrets.js(Keychain)에서만 읽는다. 오류 문구는 safeMessage()로 키를 지운다.
 // - 하루 호출 수를 세어 무료 한도 전에 멈춘다 (transit/quota.js).
@@ -62,6 +62,7 @@ const R = require('./route')
 const { parseCoordinates, firstUrl } = require('./placeLink')
 const Q = require('./transit/quota')
 const H = require('./holidays')
+const W = require('./weather')
 const { publicApiError, distanceM, sameName } = require('./transit/common')
 const { seoulDateKey } = require('./time')
 
@@ -429,7 +430,39 @@ async function loadHolidays ({ store, now, allowFetch }) {
   return Object.keys(merged).length ? merged : null
 }
 
-module.exports = { http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+
+// 날씨 예보는 키가 필요 없고 저장 제한도 없어(Open-Meteo) 30분 동안 다시 쓴다. 6시간 넘은 자료는 버린다.
+const WEATHER_FRESH_MS = 30 * 60000
+const WEATHER_STALE_MS = 6 * 3600000
+
+/** 날씨를 볼 곳: 집 → 회사 → (앱에서만) 지금 위치 */
+function weatherPoint (settings) {
+  const p = settings.places.home || settings.places.work
+  return p ? { lat: p.lat, lon: p.lon, name: p.name } : null
+}
+
+/**
+ * 예보 가져오기 (캐시 우선).
+ * @returns {Promise<{ ok, pt, fetchedAt, stale, place, error }>}
+ */
+async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.now() }) {
+  const where = point || weatherPoint(settings)
+  if (!where) return { ok: false, error: '집·회사 위치가 없어요', pt: null }
+  const cache = store.loadWeather()
+  const same = cache && cache.pt && Math.abs(cache.lat - where.lat) < 0.01 && Math.abs(cache.lon - where.lon) < 0.01
+  if (same && now - cache.fetchedAt < WEATHER_FRESH_MS) return { ok: true, pt: cache.pt, fetchedAt: cache.fetchedAt, stale: false, place: where.name || null }
+  try {
+    const pt = W.parseForecast(await http(W.forecastUrl(where), { timeoutS }))
+    const fetchedAt = Date.now()
+    store.saveWeather({ lat: where.lat, lon: where.lon, fetchedAt, pt })
+    return { ok: true, pt, fetchedAt, stale: false, place: where.name || null }
+  } catch (e) {
+    if (same && now - cache.fetchedAt < WEATHER_STALE_MS) return { ok: true, pt: cache.pt, fetchedAt: cache.fetchedAt, stale: true, place: where.name || null, error: clean(e) }
+    return { ok: false, error: clean(e), pt: null }
+  }
+}
+
+module.exports = { loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
 
   },
   "holidays": function (module, exports, require) {
@@ -568,12 +601,12 @@ module.exports = { skipReasonOf, HOLIDAYS, COVERED_YEARS, holidayName, isYearCov
 //   storageDir: string                    FileManager.local() 안의 My Daily 전용 폴더
 //
 // 실행 위치별 분기
-//   단축어(자동화)  → 출근·퇴근 경로를 실시간으로 계산해 아이폰 알림 1개
+//   단축어(자동화)  → 출근·퇴근 경로를 실시간으로 계산해 아이폰 알림 1개 (우산·큰 기온 변화가 있으면 날씨 한 줄)
 //                    Parameter 필수: "출근" / "퇴근" / "자동"(14시 전 출근, 후 퇴근), "force" 를 더하면 주말·공휴일에도
 //                    (Parameter 가 비어 있으면 앱 실행과 구분할 수 없어 앱 화면이 열린다)
-//   위젯           → 그 방향의 "내 경로" 하나 (위젯 Parameter 에 "출근"/"퇴근" 고정 가능)
+//   위젯           → 그 방향의 "내 경로" 하나 (위젯 Parameter 에 "출근"/"퇴근" 고정 가능), 큰 위젯은 날씨 2줄 추가
 //   공유 시트       → 지도 앱 장소 링크를 집·회사로 저장
-//   앱             → 경로 비교(내 경로·추천·최단), 내 경로 지정, 설정
+//   앱             → 날씨(어제 비교·우산·옷차림), 경로 비교(내 경로·추천·최단), 내 경로 지정, 설정
 
 const { createStore } = require('./store')
 const { runApp, savePlaceFromText } = require('./ui/app')
@@ -581,6 +614,7 @@ const { buildWidget } = require('./ui/widget')
 const K = require('./ui/kit')
 const F = require('./fetch')
 const R = require('./route')
+const W = require('./weather')
 const Q = require('./transit/quota')
 const { skipReasonOf } = require('./holidays')
 const { seoulDateKey } = require('./time')
@@ -589,11 +623,31 @@ const Sec = require('./secrets')
 // 단축어 실행은 시간·메모리 제한이 있으므로 요청마다 짧게 (카카오 1번 + 실시간 동시 → 약 15초 안)
 const SHORTCUT_TIMEOUT_S = 7
 
+/** 주말·공휴일 판정 (네트워크 없이: 받아 둔 공휴일 목록 또는 기본 목록) */
+async function offDayFn (store) {
+  const extra = await F.loadHolidays({ store, now: new Date(), allowFetch: false }).catch(() => null)
+  return key => !!skipReasonOf(key, extra)
+}
+
+/** 알림용 날씨 한 줄. 실패하면 조용히 빼고 경로 알림은 그대로 보낸다 */
+async function weatherLine (store, settings, dir, timeoutS) {
+  try {
+    const w = await F.loadWeather({ store, settings, timeoutS })
+    if (!w.ok) return null
+    return W.notifyLine(w.pt, Date.now(), dir, await offDayFn(store))
+  } catch (e) { return null }
+}
+
 /** 경로 조회 → 알림. 방향마다 같은 identifier 라 새 알림이 이전 알림을 바꿔 쓴다 */
 async function sendRouteAlert (store, dir, timeoutS = 12) {
   const settings = store.loadSettings()
-  const res = await F.evaluate({ store, settings, dir, detail: 'main', timeoutS })
+  // 경로와 날씨를 동시에 (날씨는 캐시가 있으면 네트워크 없이)
+  const [res, weather] = await Promise.all([
+    F.evaluate({ store, settings, dir, detail: 'main', timeoutS }),
+    weatherLine(store, settings, dir, Math.min(5, timeoutS))
+  ])
   const msg = R.buildMessage({
+    weather,
     dir,
     nowMs: res.fetchedAt,
     error: res.ok ? null : res.error,
@@ -617,11 +671,20 @@ async function notify (dir, title, body) {
   await n.schedule()
 }
 
-async function widgetView (store, dir) {
+async function widgetView (store, dir, family) {
   const settings = store.loadSettings()
-  const v = { dir, message: null, mine: null, fetchedAt: Date.now() }
-  if (!settings.routes[dir]) { v.message = '앱에서 ' + R.DIR_LABEL[dir] + ' 내 경로를 지정해 주세요'; return v }
-  const res = await F.evaluate({ store, settings, dir, detail: 'main', timeoutS: 6 })
+  const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null }
+  // 날씨는 큰 위젯에만
+  const weather = family === 'large'
+    ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)
+    : Promise.resolve(null)
+  if (!settings.routes[dir]) {
+    v.message = '앱에서 ' + R.DIR_LABEL[dir] + ' 내 경로를 지정해 주세요'
+    v.weather = await weather
+    return v
+  }
+  const [res, w] = await Promise.all([F.evaluate({ store, settings, dir, detail: 'main', timeoutS: 6 }), weather])
+  v.weather = w
   v.fetchedAt = res.fetchedAt
   if (!res.ok) v.message = '조회 불가 (' + res.error + ')'
   else if (res.mineMissing) v.message = '이번 조회에서 내 경로를 못 찾았어요. 눌러서 앱에서 확인해 주세요'
@@ -659,7 +722,7 @@ async function run (ctx) {
 
   if (config.runsInWidget) {
     try {
-      Script.setWidget(buildWidget(await widgetView(store, dir), config.widgetFamily))
+      Script.setWidget(buildWidget(await widgetView(store, dir, config.widgetFamily), config.widgetFamily))
     } catch (e) {
       Script.setWidget(buildWidget({ dir, message: '화면을 그리지 못했어요. 눌러서 앱에서 열어 주세요', mine: null, fetchedAt: Date.now() }, config.widgetFamily))
       throw e
@@ -682,6 +745,16 @@ async function run (ctx) {
     F.loadHolidays({ store, now: new Date(), allowFetch: true }).catch(() => null)
     await runApp({
       ...env,
+      weather: async () => {
+        const settings = store.loadSettings()
+        let point = null
+        if (!F.weatherPoint(settings)) {
+          const loc = await F.currentLocation().catch(() => null)
+          if (loc) point = { lat: loc.lat, lon: loc.lon, name: '지금 위치' }
+        }
+        const w = await F.loadWeather({ store, settings, point })
+        return w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w
+      },
       sendNow: d => sendRouteAlert(store, d),
       usage: () => Q.usageText(store.loadQuota(), seoulDateKey(new Date()))
     }, input.dir)
@@ -1027,14 +1100,16 @@ function parseInput (v) {
  * @param {Array} p.others 나머지 경로(카카오 예상만)
  * @param {boolean} p.mineMissing
  */
-function buildMessage ({ dir, nowMs, error, main, others, mineMissing }) {
+function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }) {
   const label = DIR_LABEL[dir]
   if (error || !main) {
-    return { title: `${label} 경로 · ${hm(nowMs)}`, body: '경로 조회 불가' + (error ? ` (${error})` : ''), ok: false }
+    const body = '경로 조회 불가' + (error ? ` (${error})` : '') + (weather ? '\n' + weather : '')
+    return { title: `${label} 경로 · ${hm(nowMs)}`, body, ok: false }
   }
   const lines = []
   if (mineMissing) lines.push('이번 조회에서 내 경로를 못 찾아 추천 경로로 보여 드려요')
   lines.push(headline(main.plan, nowMs))
+  if (weather) lines.push(weather)
   for (const l of main.plan.legs) lines.push(legLine(l))
   const o = (others || []).map(c => `${c.labels.join('·')} ${hm(nowMs + c.route.totalSec * 1000)}`)
   if (o.length) lines.push(`참고: ${o.join(' · ')} 도착 (카카오 예상)`)
@@ -1167,8 +1242,8 @@ module.exports = { updateStatusText }
 
 const { mergeSettings } = require('./config')
 
-// quota: 오늘 API 호출 횟수(숫자만) · holidays: 특일정보 API 공휴일 목록
-const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json' }
+// quota: 오늘 API 호출 횟수(숫자만) · holidays: 특일정보 API 공휴일 목록 · weather: Open-Meteo 예보(30분 재사용)
+const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json', weather: 'weather.json' }
 // 예전 버전(0.1~0.2)이 남긴 파일: 출퇴근 기록·날씨·공지 임시 저장
 const LEGACY = ['state.json', 'weather-cache.json', 'notice-cache.json']
 
@@ -1194,6 +1269,8 @@ function createStore (fm, dir) {
     saveQuota: q => write(FILES.quota, q),
     loadHolidays: () => read(FILES.holidays),
     saveHolidays: h => write(FILES.holidays, h),
+    loadWeather: () => read(FILES.weather),
+    saveWeather: w => write(FILES.weather, w),
     resetSettings: () => remove(FILES.settings),
     hasLegacy: () => LEGACY.some(n => fm.fileExists(path(n))),
     removeLegacy: () => LEGACY.forEach(remove)
@@ -1884,13 +1961,14 @@ module.exports = { LINES, lineName, stationQueryName, arrivalUrl, parseKstDateTi
 
   },
   "ui/app": function (module, exports, require) {
-// 앱 화면 (Scriptable 앱에서 My Daily 를 눌렀을 때) — 경로 비교·내 경로 지정·설정
+// 앱 화면 (Scriptable 앱에서 My Daily 를 눌렀을 때) — 날씨·경로 비교·내 경로 지정·설정
 // Scriptable 전역 사용: UITable, Alert, Safari, Location, Pasteboard
 
 const K = require('./kit')
 const Sec = require('../secrets')
 const F = require('../fetch')
 const R = require('../route')
+const W = require('../weather')
 const { updateStatusText } = require('../status')
 const { formatTime } = require('../time')
 
@@ -2075,6 +2153,31 @@ function renderResult (table, env, state, reload) {
   K.line(table, `${hm(res.fetchedAt)} 조회 · 실시간: 버스·지하철 도착 정보 / 추정: 카카오 소요시간 기준`, { small: true, height: 50 })
 }
 
+// ── 날씨 ──
+
+const TONE_WORD = { warm: '높음', cold: '낮음', same: '비슷' }
+
+function renderWeather (table, state) {
+  const wx = state.weather
+  K.header(table, '날씨', wx && wx.place ? wx.place + ' 기준' : null)
+  if (!wx) { K.line(table, state.weatherLoading ? '날씨 조회 중…' : '날씨 정보 없음', { small: true }); return }
+  if (!wx.ok) { K.line(table, '날씨 조회 불가 (' + wx.error + ')', { tone: 'danger', height: 50 }); return }
+  const b = wx.brief
+  K.kv(table, '지금', `${W.deg(b.now.temp)} ${b.now.sky.word}`, { note: `체감 ${W.deg(b.now.feel)}${b.now.wind != null ? ' · 바람 ' + Math.round(b.now.wind) + 'm/s' : ''}` })
+  K.line(table, b.headline.text, { bold: true, tone: b.headline.tone === 'warm' ? 'warm' : b.headline.tone === 'cold' ? 'cold' : 'ink' })
+  K.kv(table, `${b.dayLabel} 최고 / 최저`, `${W.deg(b.hi)} / ${W.deg(b.lo)}`)
+  for (const r of b.table) {
+    const diff = r.diff == null ? '' : ` (${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}, ${TONE_WORD[r.tone]})`
+    K.kv(table, `${b.dayLabel} ${r.name}`, `${W.deg(r.cur)}${diff}`, { tone: r.tone === 'same' ? 'ink' : r.tone, note: `${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)}` })
+  }
+  K.kv(table, '우산', b.umbrella.label, {
+    tone: b.umbrella.level >= 2 ? 'cold' : 'ink',
+    note: b.umbrella.items.length ? b.umbrella.items.map(i => `${i.name} ${W.UMBRELLA[i.state].label.replace(/ (권장|주의)$/, '')}`).join(' · ') + (b.rain ? ' · ' + b.rain.text : '') : '남은 시간대 없음'
+  })
+  if (b.outfit) K.line(table, b.outfit.lines[0], { bold: true, sub: b.outfit.lines[1], height: 56 })
+  K.line(table, `Open-Meteo 예보 · ${hm(wx.fetchedAt)} 조회${wx.stale ? ' (지난 자료)' : ''} · 어제 값은 관측이 아닌 모델값`, { small: true, height: 40 })
+}
+
 function render (env, table, state) {
   table.removeAllRows()
   const s = env.settings()
@@ -2083,7 +2186,11 @@ function render (env, table, state) {
   const dirLabel = R.DIR_LABEL[state.dir]
   const pinned = s.routes[state.dir]
 
-  K.header(table, 'My Daily', '출퇴근 경로 · 버스·지하철 실시간')
+  K.header(table, 'My Daily', '날씨 · 출퇴근 경로 · 버스·지하철 실시간')
+  renderWeather(table, state)
+
+  K.space(table)
+  K.header(table, '경로')
   K.kv(table, '방향', state.dir === 'toWork' ? '출근 (집 → 회사)' : '퇴근 (회사 → 집)', {
     note: '누르면 바꾸기',
     onSelect: async () => { state.dir = state.dir === 'toWork' ? 'toHome' : 'toWork'; state.result = null; await load(env, table, state) }
@@ -2165,10 +2272,14 @@ async function load (env, table, state) {
 async function runApp (env, dir) {
   const table = new UITable()
   table.showSeparators = true
-  const state = { dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false }
+  const state = { dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
   render(env, table, state)
   const shown = table.present(false)
+  const wx = env.weather
+    ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })).then(w => { state.weather = w; state.weatherLoading = false; render(env, table, state) })
+    : null
   await load(env, table, state)
+  await wx
   await shown
 }
 
@@ -2184,7 +2295,9 @@ const PALETTE = {
   accent: ['#4B49C9', '#8E8CFF'],
   ok: ['#1E7B34', '#30D158'],
   caution: ['#7A5600', '#FFD60A'],
-  danger: ['#C4231A', '#FF6961']
+  danger: ['#C4231A', '#FF6961'],
+  warm: ['#B24A00', '#FF9F0A'],
+  cold: ['#0A5BC4', '#64B5FF']
 }
 
 function color (name) {
@@ -2290,10 +2403,11 @@ module.exports = { header, kv, line, action, space, confirm, notice, choose, ask
 
   },
   "ui/widget": function (module, exports, require) {
-// 홈 화면 위젯 — "내 경로" 하나만 (Scriptable 전역 사용: ListWidget, Color, Font, URLScheme)
+// 홈 화면 위젯 — "내 경로" 하나, 큰 위젯은 위에 날씨 2줄 (Scriptable 전역 사용: ListWidget, Color, Font, SFSymbol, URLScheme)
 // 규칙: 색만으로 상태를 구분하지 않는다(글자 병기), 이모지 없음.
 
 const R = require('../route')
+const W = require('../weather')
 const { formatTime } = require('../time')
 
 const PALETTE = {
@@ -2302,7 +2416,10 @@ const PALETTE = {
   sub: ['#6C6C70', '#AEAEB2'],
   accent: ['#4B49C9', '#8E8CFF'],
   caution: ['#7A5600', '#FFD60A'],
-  danger: ['#C4231A', '#FF6961']
+  danger: ['#C4231A', '#FF6961'],
+  warm: ['#B24A00', '#FF9F0A'],
+  cold: ['#0A5BC4', '#64B5FF'],
+  same: ['#6C6C70', '#AEAEB2']
 }
 
 function color (name) {
@@ -2321,12 +2438,48 @@ function text (parent, s, size, weight, tone, lines = 1) {
 
 const hm = ms => formatTime(new Date(ms))
 
+function symbol (parent, name, size, tone) {
+  const sym = SFSymbol.named(name) || SFSymbol.named('questionmark.circle')
+  sym.applyFont(Font.systemFont(size))
+  const img = parent.addImage(sym.image)
+  img.imageSize = new Size(size + 2, size + 2)
+  img.tintColor = color(tone || 'ink')
+  return img
+}
+
+/** 큰 위젯 날씨 2줄: '3° 맑음 · 오늘 최고 8° 최저 -2°' / '어제보다 4°C 추워요 · 우산 필요 없음' */
+function weatherRows (w, wx) {
+  if (!wx || !wx.ok) {
+    text(w, '날씨 조회 불가' + (wx && wx.error ? ` (${wx.error})` : ''), 12, null, 'sub')
+    return
+  }
+  const b = wx.brief
+  const r1 = w.addStack()
+  r1.centerAlignContent()
+  symbol(r1, b.now.sky.symbol, 16, 'ink')
+  r1.addSpacer(6)
+  text(r1, W.deg(b.now.temp), 20, 'bold', 'ink')
+  r1.addSpacer(6)
+  text(r1, `${b.now.sky.word} · ${b.dayLabel} 최고 ${W.deg(b.hi)} 최저 ${W.deg(b.lo)}`, 13, null, 'sub')
+  const r2 = w.addStack()
+  r2.centerAlignContent()
+  const h = b.headline
+  symbol(r2, h.tone === 'warm' ? 'arrow.up' : h.tone === 'cold' ? 'arrow.down' : 'equal', 11, h.tone)
+  r2.addSpacer(4)
+  text(r2, h.text, 13, 'semibold', h.tone)
+  r2.addSpacer(6)
+  symbol(r2, b.umbrella.symbol, 11, b.umbrella.level >= 2 ? 'cold' : 'sub')
+  r2.addSpacer(3)
+  text(r2, b.umbrella.label, 13, b.umbrella.level >= 1 ? 'semibold' : null, b.umbrella.level >= 1 ? 'ink' : 'sub')
+}
+
 /**
  * @param {object} v
  * @param {'toWork'|'toHome'} v.dir
  * @param {string|null} v.message 경로 대신 보여 줄 안내 (내 경로 없음·오류)
  * @param {{plan, route}|null} v.mine
  * @param {number} v.fetchedAt
+ * @param {object|null} v.weather 큰 위젯용 { ok, brief, fetchedAt, stale, error }
  * @param {string} family small|medium|large
  */
 function buildWidget (v, family) {
@@ -2335,6 +2488,11 @@ function buildWidget (v, family) {
   const base = URLScheme.forRunningScript()
   w.url = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'dir=' + v.dir
   const small = family === 'small'
+  const large = family === 'large'
+  if (large) {
+    weatherRows(w, v.weather)
+    w.addSpacer(8)
+  }
   text(w, `${R.DIR_LABEL[v.dir]} · 내 경로`, small ? 12 : 13, 'semibold', 'accent')
   w.addSpacer(small ? 4 : 6)
 
@@ -2352,22 +2510,331 @@ function buildWidget (v, family) {
     }
     if (!small) {
       w.addSpacer(6)
-      const max = family === 'large' ? 6 : 3
+      const max = large ? 5 : 3
       for (const l of p.legs.slice(0, max)) text(w, R.legLine(l), 13, null, l.kind === 'realtime' ? 'ink' : 'sub')
-      if (family === 'large') {
+      if (large) {
         w.addSpacer(6)
         text(w, v.mine.route.summary, 12, null, 'sub', 2)
       }
     }
   }
   w.addSpacer()
-  text(w, `${hm(v.fetchedAt)} 조회 · 갱신은 iOS가 정해요`, 10, null, 'sub')
+  const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
+  text(w, `교통 ${hm(v.fetchedAt)}${wx} 조회 · 갱신은 iOS가 정해요`, 10, null, 'sub')
   // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + 10 * 60000)
   return w
 }
 
 module.exports = { buildWidget }
+
+  },
+  "weather": function (module, exports, require) {
+// 날씨: Open-Meteo 요청 주소, 응답 정리, 어제 비교, 우산, 옷차림 (순수 모듈 — Scriptable 전역 없음)
+//
+// 공식 문서: https://open-meteo.com/en/docs
+// - 키 불필요. past_days=1 의 어제 값은 관측이 아니라 예보 모델값 → 화면에 "모델값"으로 구분 표시
+// - 판단 규칙표: docs/rules-weather.md
+
+const { msAtSeoul, hm, seoulDateKey, seoulMinutesOfDay, addDays, weekdayOf } = require('./time')
+
+const HOURLY = ['temperature_2m', 'apparent_temperature', 'precipitation_probability', 'precipitation', 'weather_code', 'wind_speed_10m']
+const HOURLY_KEYS = ['T', 'F', 'P', 'R', 'C', 'W']
+const DAILY = ['temperature_2m_max', 'temperature_2m_min', 'uv_index_max']
+const DAILY_KEYS = ['hi', 'lo', 'uvmax']
+
+// 저녁 모드 시작 (이후엔 내일 날씨를 우선)
+const EVENING_FROM = 19 * 60 + 30
+
+function forecastUrl (p) {
+  return 'https://api.open-meteo.com/v1/forecast?latitude=' + p.lat.toFixed(3) + '&longitude=' + p.lon.toFixed(3) +
+    '&hourly=' + HOURLY.join(',') + '&daily=' + DAILY.join(',') +
+    '&past_days=1&forecast_days=2&timezone=Asia%2FSeoul&timeformat=unixtime&wind_speed_unit=ms'
+}
+
+const round1 = v => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10) / 10)
+
+/** 예보 응답 → 정리된 자료 (저장 가능한 작은 형태) */
+function parseForecast (d) {
+  if (!d || !d.hourly || !Array.isArray(d.hourly.time) || !d.hourly.time.length) throw new Error('예보 응답에 시간별 자료가 없어요')
+  const o = { t0: d.hourly.time[0], daily: { t: (d.daily && d.daily.time) || [] } }
+  HOURLY.forEach((name, i) => { o[HOURLY_KEYS[i]] = (d.hourly[name] || []).map(round1) })
+  DAILY.forEach((name, i) => { o.daily[DAILY_KEYS[i]] = ((d.daily && d.daily[name]) || []).map(round1) })
+  return o
+}
+
+/** 시간별 값 (가장 가까운 정시) */
+function at (pt, key, ms) {
+  if (!pt || !pt[key]) return null
+  const v = pt[key][Math.round((ms / 1000 - pt.t0) / 3600)]
+  return v == null ? null : v
+}
+
+function dailyAt (pt, key, dateKey) {
+  if (!pt || !pt.daily || !pt.daily[key]) return null
+  const s = msAtSeoul(dateKey, 0) / 1000
+  const i = pt.daily.t.findIndex(t => Math.abs(t - s) < 3 * 3600)
+  const v = i < 0 ? null : pt.daily[key][i]
+  return v == null ? null : v
+}
+
+// ── 날씨 코드 (WMO) ──
+const isSnowCode = c => (c >= 71 && c <= 77) || c === 85 || c === 86
+const isFreezingCode = c => [56, 57, 66, 67].includes(c)
+
+function sky (c, night) {
+  if (c == null) return { word: '정보 없음', symbol: 'questionmark.circle' }
+  if (c === 0) return { word: '맑음', symbol: night ? 'moon.stars' : 'sun.max' }
+  if (c === 1) return { word: '대체로 맑음', symbol: night ? 'moon' : 'sun.max' }
+  if (c === 2) return { word: '구름 조금', symbol: night ? 'cloud.moon' : 'cloud.sun' }
+  if (c === 3) return { word: '흐림', symbol: 'cloud' }
+  if (c === 45 || c === 48) return { word: '안개', symbol: 'cloud.fog' }
+  if (isFreezingCode(c)) return { word: '어는 비', symbol: 'cloud.sleet' }
+  if (c >= 51 && c <= 55) return { word: '이슬비', symbol: 'cloud.drizzle' }
+  if (c === 65) return { word: '강한 비', symbol: 'cloud.heavyrain' }
+  if (c >= 61 && c <= 64) return { word: '비', symbol: 'cloud.rain' }
+  if (isSnowCode(c)) return { word: '눈', symbol: 'cloud.snow' }
+  if (c >= 80 && c <= 82) return { word: '소나기', symbol: 'cloud.rain' }
+  if (c >= 95) return { word: '뇌우', symbol: 'cloud.bolt.rain' }
+  return { word: '흐림', symbol: 'cloud' }
+}
+
+// ── 어제보다 오늘 ──
+const toneOf = diff => diff == null ? 'same' : diff >= 1.5 ? 'warm' : diff <= -1.5 ? 'cold' : 'same'
+
+/**
+ * 지금 vs 어제 같은 시각. 저녁(evening)이면 "내일 아침 07:30 vs 오늘 아침 07:30".
+ * @returns {{ text, tone, diff, feelDiff, windy }}
+ */
+function compareHeadline (pt, nowMs, evening) {
+  const today = seoulDateKey(new Date(nowMs))
+  const tomorrow = addDays(today, 1)
+  const [aMs, bMs] = evening ? [msAtSeoul(today, 450), msAtSeoul(tomorrow, 450)] : [nowMs - 86400000, nowMs]
+  const a = at(pt, 'T', aMs); const b = at(pt, 'T', bMs)
+  const fa = at(pt, 'F', aMs); const fb = at(pt, 'F', bMs)
+  const wind = at(pt, 'W', bMs); const windY = at(pt, 'W', aMs)
+  if (a == null || b == null) return { text: evening ? '내일 아침 비교 불가' : '어제 기온 확인 불가', tone: 'same', diff: null, feelDiff: null, windy: false }
+  const diff = b - a
+  const feelDiff = fa != null && fb != null ? fb - fa : null
+  const windy = wind != null && wind >= 7 && (windY == null || wind - windY >= 2)
+  const n = Math.round(Math.abs(diff))
+  let text
+  if (Math.abs(diff) < 1.5 || n === 0) {
+    if (windy) text = '기온은 비슷하지만 바람이 강해요'
+    else if (feelDiff != null && Math.abs(feelDiff) >= 3) text = `기온은 비슷하지만 체감은 ${Math.round(Math.abs(feelDiff))}°C ${feelDiff < 0 ? '낮아요' : '높아요'}`
+    else text = evening ? '내일 아침은 오늘과 비슷해요' : '어제와 비슷한 기온이에요'
+  } else {
+    text = (evening ? '내일 아침은 오늘보다 ' : '어제보다 ') + n + '°C ' + (diff < 0 ? '추워요' : '따뜻해요')
+  }
+  return { text, tone: toneOf(diff), diff, feelDiff, windy }
+}
+
+/** 07:30·12:00·18:00·21:00 비교표 (그날 vs 전날) */
+function compareTable (pt, dayKey) {
+  const prevKey = addDays(dayKey, -1)
+  return [[450, '아침 7:30'], [720, '점심 12:00'], [1080, '저녁 18:00'], [1260, '밤 21:00']].map(([min, name]) => {
+    const prev = at(pt, 'T', msAtSeoul(prevKey, min))
+    const cur = at(pt, 'T', msAtSeoul(dayKey, min))
+    const diff = prev != null && cur != null ? cur - prev : null
+    return { name, min, prev, cur, diff, tone: toneOf(diff) }
+  })
+}
+
+// ── 우산 ──
+const UMBRELLA = {
+  unknown: { level: -1, label: '확인 불가', symbol: 'questionmark.circle' },
+  none: { level: 0, label: '우산 필요 없음', symbol: 'umbrella' },
+  folding: { level: 1, label: '접이식 우산 권장', symbol: 'umbrella' },
+  need: { level: 2, label: '우산 필요', symbol: 'umbrella.fill' },
+  heavy: { level: 3, label: '강한 비 주의', symbol: 'cloud.heavyrain' },
+  snow: { level: 4, label: '눈·결빙 주의', symbol: 'snowflake' }
+}
+
+/** 한 시간대(from~to 분)의 우산 판단 */
+function umbrellaWindow (pt, dateKey, from, to) {
+  let pop = 0; let sum = 0; let peak = 0; let snow = false; let cold = 99; let seen = false
+  for (let v = Math.floor(from / 60) * 60; v < to; v += 60) {
+    const ms = msAtSeoul(dateKey, v)
+    const p = at(pt, 'P', ms); const r = at(pt, 'R', ms); const c = at(pt, 'C', ms); const t = at(pt, 'T', ms)
+    if (p == null && r == null && c == null) continue
+    seen = true
+    pop = Math.max(pop, p || 0)
+    sum += r || 0
+    peak = Math.max(peak, r || 0)
+    if (isSnowCode(c) || isFreezingCode(c)) snow = true
+    if (t != null) cold = Math.min(cold, t)
+  }
+  if (!seen) return 'unknown'
+  const wet = sum >= 0.1 || pop >= 30
+  if (wet && (snow || cold <= 0)) return 'snow'
+  if (peak >= 5) return 'heavy'
+  if (pop >= 60 || sum >= 1) return 'need'
+  if (wet) return 'folding'
+  return 'none'
+}
+
+/** 바깥에 있는 시간대. 평일: 출근길·점심·퇴근길, 주말: 오전·오후·저녁 */
+function windowsFor (dateKey, offDay) {
+  return offDay
+    ? [['오전', 540, 720], ['오후', 720, 1080], ['저녁', 1080, 1320]]
+    : [['출근길', 420, 540], ['점심', 720, 780], ['퇴근길', 1080, 1200]]
+}
+
+/** 시간대들 중 가장 심한 단계 (오늘이면 이미 지난 시간대는 뺀다) */
+function umbrella (pt, dateKey, { offDay = false, fromMin = 0, only } = {}) {
+  const items = windowsFor(dateKey, offDay)
+    .filter(([name, , to]) => to > fromMin && (!only || only.includes(name)))
+    .map(([name, from, to]) => ({ name, from, to, state: umbrellaWindow(pt, dateKey, Math.max(from, fromMin), to) }))
+  const known = items.filter(i => i.state !== 'unknown')
+  const worst = known.length ? known.reduce((a, b) => (UMBRELLA[b.state].level > UMBRELLA[a.state].level ? b : a)).state : (items.length ? 'unknown' : 'none')
+  return { state: worst, ...UMBRELLA[worst], items }
+}
+
+/** 비·눈이 시작·끝나는 예상 시각 (fromMin 이후, 그날 안) */
+function rainSpan (pt, dateKey, fromMin) {
+  let start = null; let end = null
+  for (let v = Math.floor(fromMin / 60) * 60; v < 1440; v += 60) {
+    const ms = msAtSeoul(dateKey, v)
+    const wet = (at(pt, 'P', ms) || 0) >= 50 || (at(pt, 'R', ms) || 0) >= 0.3
+    if (wet && start == null) start = v
+    else if (!wet && start != null && end == null) end = v
+  }
+  if (start == null) return null
+  return { start, end, text: hm(start) + (end != null ? '~' + hm(end) : '부터') + ' 비·눈' }
+}
+
+// ── 옷차림 ──
+const WEAR_TABLE = [
+  [28, '민소매·반팔, 얇은 옷'],
+  [23, '반팔, 얇은 셔츠'],
+  [20, '얇은 긴팔, 가디건'],
+  [17, '얇은 니트, 맨투맨'],
+  [12, '재킷, 가디건'],
+  [9, '트렌치코트, 점퍼'],
+  [5, '코트, 니트, 내복'],
+  [0, '두꺼운 코트, 목도리'],
+  [-Infinity, '패딩, 장갑, 목도리']
+]
+const wearFor = feel => WEAR_TABLE.find(([min]) => feel >= min)[1]
+
+/** 옷차림 2줄: 바깥 시간대의 가장 낮은 체감온도 + 상황 한 줄 */
+function outfit ({ feels, feelsYesterday, range, umbrellaState, uvMax }) {
+  const fs = (feels || []).filter(v => v != null)
+  if (!fs.length) return null
+  const fMin = Math.min(...fs)
+  const ys = (feelsYesterday || []).filter(v => v != null)
+  const fd = ys.length ? fMin - Math.min(...ys) : null
+  let second
+  if (umbrellaState === 'snow') second = '눈·결빙, 미끄럽지 않은 신발'
+  else if (umbrellaState === 'heavy' || umbrellaState === 'need') second = '비 예보, 방수되는 신발'
+  else if (fd != null && fd <= -4) second = '어제보다 한 겹 더 입으세요'
+  else if (fd != null && fd >= 4) second = '어제보다 가볍게 입어도 돼요'
+  else if (range != null && range >= 10) second = `일교차 ${Math.round(range)}°C, 겉옷 챙기세요`
+  else if (uvMax != null && uvMax >= 6) second = '자외선 강함, 차단제 챙기세요'
+  else second = '어제와 비슷하게 입으면 돼요'
+  return { lines: [wearFor(fMin) + ' 추천', second], feelMin: fMin, feelDiff: fd }
+}
+
+const deg = v => v == null ? '–' : Math.round(v) + '°'
+
+/**
+ * 화면·알림에 쓸 요약 하나. 저녁(19:30~)에는 내일 기준.
+ * @param {object} pt parseForecast 결과
+ * @param {number} nowMs
+ * @param {(dateKey) => boolean} [isOffDay] 주말·공휴일 판정 (없으면 토·일만)
+ */
+function brief (pt, nowMs, isOffDay) {
+  const nowMin = seoulMinutesOfDay(new Date(nowMs))
+  const today = seoulDateKey(new Date(nowMs))
+  const evening = nowMin >= EVENING_FROM
+  const day = evening ? addDays(today, 1) : today
+  const off = isOffDay ? !!isOffDay(day) : [0, 6].includes(weekdayOf(day))
+  const fromMin = evening ? 0 : nowMin
+  const hour = Math.floor(nowMin / 60)
+  const tempNow = at(pt, 'T', nowMs)
+  const umb = umbrella(pt, day, { offDay: off, fromMin })
+  const hi = dailyAt(pt, 'hi', day); const lo = dailyAt(pt, 'lo', day)
+  const range = hi != null && lo != null ? hi - lo : null
+  const outside = umb.items.length ? umb.items : windowsFor(day, off).map(([name, from, to]) => ({ name, from, to }))
+  const feelAt = (key, w) => [w.from, (w.from + w.to) / 2].map(m => at(pt, 'F', msAtSeoul(key, m)))
+  const wear = outfit({
+    feels: outside.flatMap(w => feelAt(day, w)),
+    feelsYesterday: outside.flatMap(w => feelAt(addDays(day, -1), w)),
+    range,
+    umbrellaState: umb.state,
+    uvMax: dailyAt(pt, 'uvmax', day)
+  })
+  return {
+    evening,
+    dayKey: day,
+    dayLabel: evening ? '내일' : '오늘',
+    offDay: off,
+    now: { temp: tempNow, feel: at(pt, 'F', nowMs), sky: sky(at(pt, 'C', nowMs), hour < 6 || hour >= 19), wind: at(pt, 'W', nowMs) },
+    headline: compareHeadline(pt, nowMs, evening),
+    hi,
+    lo,
+    table: compareTable(pt, day),
+    umbrella: umb,
+    rain: rainSpan(pt, day, fromMin),
+    outfit: wear
+  }
+}
+
+/** '3° 맑음 · 최고 8° 최저 -2°' */
+function nowLine (b) {
+  return `${deg(b.now.temp)} ${b.now.sky.word} · ${b.dayLabel} 최고 ${deg(b.hi)} 최저 ${deg(b.lo)}`
+}
+
+/** 우산 한 줄: '우산 필요 · 퇴근길 · 18:00~21:00 비·눈' */
+function umbrellaLine (b) {
+  const u = b.umbrella
+  if (u.level < 1) return u.label
+  const names = u.items.filter(i => UMBRELLA[i.state].level >= 1).map(i => i.name)
+  return [u.label, names.join('·'), b.rain && b.rain.text].filter(Boolean).join(' · ')
+}
+
+/**
+ * 알림에 붙일 날씨 한 줄. 우산이 필요하거나 어제와 3°C 이상 다를 때(또는 바람·체감 차이)만, 아니면 null.
+ * 퇴근 알림은 퇴근길 우산만 본다.
+ */
+function notifyLine (pt, nowMs, dir, isOffDay) {
+  const b = brief(pt, nowMs, isOffDay)
+  const parts = []
+  const h = b.headline
+  if (!b.evening && h.diff != null && (Math.abs(h.diff) >= 3 || h.windy || (h.feelDiff != null && Math.abs(h.feelDiff) >= 3 && Math.abs(h.diff) < 1.5))) parts.push(h.text)
+  const today = seoulDateKey(new Date(nowMs))
+  const u = dir === 'toHome'
+    ? umbrella(pt, today, { offDay: false, fromMin: seoulMinutesOfDay(new Date(nowMs)), only: ['퇴근길'] })
+    : b.evening ? null : b.umbrella
+  if (u && u.level >= 1) parts.push(umbrellaLine({ ...b, umbrella: u }))
+  if (!parts.length) return null
+  return `날씨 ${deg(b.now.temp)} · ` + parts.join(' · ')
+}
+
+module.exports = {
+  EVENING_FROM,
+  forecastUrl,
+  parseForecast,
+  at,
+  dailyAt,
+  sky,
+  toneOf,
+  compareHeadline,
+  compareTable,
+  UMBRELLA,
+  umbrellaWindow,
+  windowsFor,
+  umbrella,
+  rainSpan,
+  WEAR_TABLE,
+  wearFor,
+  outfit,
+  brief,
+  nowLine,
+  umbrellaLine,
+  notifyLine,
+  deg
+}
 
   }
 }
