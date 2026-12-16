@@ -12,6 +12,7 @@ const PALETTE = {
 }
 
 function color (name) {
+  if (typeof name === 'string' && name[0] === '#') return new Color(name)
   const p = PALETTE[name] || PALETTE.ink
   return Color.dynamic(new Color(p[0]), new Color(p[1]))
 }
@@ -41,6 +42,30 @@ function kv (table, label, value, opts = {}) {
   v.rightAligned()
   v.titleFont = Font.semiboldSystemFont(15)
   v.titleColor = color(opts.tone || 'ink')
+  if (opts.onSelect) { r.onSelect = opts.onSelect; r.dismissOnSelect = false }
+  table.addRow(r)
+  return r
+}
+
+function fontOf (size, weight) {
+  return weight === 'bold' ? Font.boldSystemFont(size) : weight === 'semibold' ? Font.semiboldSystemFont(size) : Font.systemFont(size)
+}
+
+/**
+ * 여러 칸 한 줄. cells: [{ text, sub, size, weight, tone, w(비율), right }]
+ * tone 은 팔레트 이름 또는 '#RRGGBB'
+ */
+function cells (table, list, opts = {}) {
+  const r = new UITableRow()
+  r.height = opts.height || 44
+  for (const c of list) {
+    const cell = r.addText(String(c.text == null ? '–' : c.text), c.sub || null)
+    if (c.w) cell.widthWeight = c.w
+    if (c.right) cell.rightAligned()
+    cell.titleFont = fontOf(c.size || 15, c.weight)
+    cell.titleColor = color(c.tone || 'ink')
+    if (c.sub) { cell.subtitleFont = fontOf(c.subSize || 12, c.subWeight); cell.subtitleColor = color(c.subTone || 'sub') }
+  }
   if (opts.onSelect) { r.onSelect = opts.onSelect; r.dismissOnSelect = false }
   table.addRow(r)
   return r
@@ -110,4 +135,4 @@ async function ask (title, message, current, placeholder) {
   return a.textFieldValue(0)
 }
 
-module.exports = { header, kv, line, action, space, confirm, notice, choose, ask, color }
+module.exports = { cells, header, kv, line, action, space, confirm, notice, choose, ask, color }

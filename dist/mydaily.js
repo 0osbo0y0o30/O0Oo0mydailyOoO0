@@ -1,4 +1,4 @@
-// My Daily 0.5.2 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.5.3 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -1047,7 +1047,7 @@ function timeline (route, rt, nowMs) {
       note = r && r.error ? r.error : '실시간 없음'
     }
     if (firstBoard == null) firstBoard = board
-    legs.push({ type: step.type, name: legName(step), from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
+    legs.push({ type: step.type, name: legName(step), vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
     t = board + step.sec * 1000
   }
   const firstRealtime = !!legs[0] && legs[0].kind === 'realtime'
@@ -1075,6 +1075,44 @@ function legLine (l) {
   const what = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   const tag = l.kind === 'realtime' ? (l.last ? ' 막차' : '') : ' 추정'
   return `${what} · ${l.from} ${hm(l.boardAt)}${tag}`
+}
+
+// 노선 색 (서울 지하철 공식 노선색, 서울 버스 유형색). 색은 꾸밈일 뿐, 노선 이름 글자를 항상 같이 쓴다.
+const SUBWAY_COLORS = [
+  [/^1호선/, '#0052A4'], [/^2호선/, '#00A84D'], [/^3호선/, '#EF7C1C'], [/^4호선/, '#00A5DE'], [/^5호선/, '#996CAC'],
+  [/^6호선/, '#CD7C2F'], [/^7호선/, '#747F00'], [/^8호선/, '#E6186C'], [/^9호선/, '#BDB092'],
+  [/신분당/, '#D4003B'], [/수인|분당/, '#F5A200'], [/경의|중앙/, '#77C4A3'], [/공항/, '#0090D2'], [/경춘/, '#0C8E72'],
+  [/우이/, '#B0CE18'], [/신림/, '#6789CA'], [/김포/, '#A17800'], [/서해/, '#81A914'], [/GTX/i, '#9A6292'], [/에버라인|용인/, '#56AD2D'], [/의정부/, '#FDA600'], [/인천\s*1/, '#7CA8D5'], [/인천\s*2/, '#ED8B00']
+]
+const BUS_COLORS = { trunk: '#3D5BAB', branch: '#53B332', express: '#E60012', circle: '#F2B70A', other: '#6B7A8F' }
+
+/** 버스 유형: 카카오 vehicles[].type 글자 → 없으면 서울 번호 규칙(3자리 간선, 4자리 지선, 9xxx 광역, 지명+숫자 마을) */
+function busKind (name, vtype) {
+  const t = String(vtype || '')
+  if (/광역|직행|좌석|급행|공항/.test(t)) return 'express'
+  if (/간선/.test(t)) return 'trunk'
+  if (/지선|마을|일반/.test(t)) return 'branch'
+  if (/순환/.test(t)) return 'circle'
+  const n = String(name || '').split('·')[0]
+  if (/^9\d{3}$/.test(n) || /^M\d/.test(n)) return 'express'
+  if (/^\d{3}$/.test(n)) return 'trunk'
+  if (/^\d{4}$/.test(n) || /^[가-힣]+\d+$/.test(n)) return 'branch'
+  return 'other'
+}
+
+/** 배지: { label, color } — 지하철 "2", "신분당", 버스 번호 */
+function lineStyle (l) {
+  if (l.type === 'SUBWAY') {
+    const hit = SUBWAY_COLORS.find(([re]) => re.test(l.name))
+    const m = /^(\d)호선/.exec(l.name)
+    return { label: m ? m[1] : l.name.replace(/선$/, ''), color: hit ? hit[1] : '#6B7A8F' }
+  }
+  return { label: l.name, color: BUS_COLORS[busKind(l.name, l.vtype)] }
+}
+
+/** 구간 상태 글자: 실시간 / 막차 / 추정 */
+function kindLabel (l) {
+  return l.kind === 'realtime' ? (l.last ? '막차' : '실시간') : '추정'
 }
 
 function dirOf (nowMs) {
@@ -1116,7 +1154,7 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
 
   },
   "secrets": function (module, exports, require) {
@@ -2134,23 +2172,52 @@ async function pickFromAll (env, state) {
   return pin(env, state.dir, all[i])
 }
 
+const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
+
+/** 경로 하나의 머리 줄: 큰 글자 "11:27 출발 → 12:35 도착", 아래 "내 경로 · 최단 · 5530 → 2호선 · 52분", 오른쪽 남은 시간 */
+function planRow (table, ch, nowMs, onSelect) {
+  const p = ch.plan
+  const meta = `${ch.labels.join(' · ')} · ${ch.route.summary}`
+  if (!p) {
+    return K.cells(table, [{ text: `${hm(nowMs + ch.route.totalSec * 1000)} 도착`, size: 19, weight: 'bold', sub: `${meta} · 카카오 예상 ${ch.route.totalMin}분`, w: 100 }], { height: 64, onSelect })
+  }
+  const est = p.legs.some(l => l.kind !== 'realtime')
+  const left = Math.round((p.leaveBy - nowMs) / 60000)
+  const go = p.firstRealtime ? (left >= 1 ? `${hm(p.leaveBy)} 출발` : '지금 출발') : '지금 출발'
+  const right = p.firstRealtime && left >= 1
+    ? { text: `${left}분 후`, sub: '출발까지', tone: left < 5 ? 'danger' : 'accent' }
+    : { text: est ? '추정' : '지금', sub: est ? '카카오 소요시간' : '출발', tone: est ? 'caution' : 'danger' }
+  return K.cells(table, [
+    { text: `${go} → ${hm(p.arriveAt)} 도착`, size: 19, weight: 'bold', sub: `${meta} · ${p.minutes}분${est ? ' · 일부 추정' : ''}`, w: 76 },
+    { ...right, size: 17, weight: 'bold', right: true, w: 24 }
+  ], { height: 66, onSelect })
+}
+
+/** 구간 한 줄: 노선(노선색 글자) · 탑승 정류장 · 시각 · 실시간/추정 */
+function legRow (table, l) {
+  const st = R.lineStyle(l)
+  const kind = R.kindLabel(l)
+  const name = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
+  K.cells(table, [
+    { text: '▍' + name, size: 14, weight: 'bold', tone: st.color, w: 30 },
+    { text: l.from, size: 14, sub: l.kind !== 'realtime' && l.note ? l.note : null, w: 44 },
+    { text: hm(l.boardAt), size: 15, weight: 'semibold', tone: l.kind === 'realtime' ? 'ink' : 'sub', right: true, w: 14 },
+    { text: kind, size: 12, weight: 'semibold', tone: KIND_TONE[kind], right: true, w: 12 }
+  ], { height: l.kind !== 'realtime' && l.note ? 44 : 36 })
+}
+
 function renderResult (table, env, state, reload) {
   const res = state.result
   if (state.loading) { K.line(table, '경로 조회 중…', { small: true }); return }
   if (!res) return
   if (!res.ok) { K.line(table, '경로 조회 불가 (' + res.error + ')', { tone: 'danger', height: 56 }); return }
   if (res.mineMissing) K.line(table, '이번 조회에서 내 경로를 못 찾았어요 (카카오 경로 목록에 없음)', { tone: 'caution', small: true, height: 50 })
-  for (const ch of res.list) {
-    const p = ch.plan
-    K.line(table, `${ch.labels.join(' · ')}  ${ch.route.summary}`, {
-      bold: true,
-      sub: p ? R.headline(p, res.fetchedAt) : `카카오 예상 ${ch.route.totalMin}분`,
-      height: 60,
-      onSelect: async () => { if (await choiceMenu(env, state, ch)) await reload(true) }
-    })
-    if (p) for (const l of p.legs) K.line(table, R.legLine(l) + (l.kind !== 'realtime' && l.note ? ` (${l.note})` : ''), { small: true, height: 34 })
-  }
-  K.line(table, `${hm(res.fetchedAt)} 조회 · 실시간: 버스·지하철 도착 정보 / 추정: 카카오 소요시간 기준`, { small: true, height: 50 })
+  res.list.forEach((ch, i) => {
+    if (i) K.space(table, 8)
+    planRow(table, ch, res.fetchedAt, async () => { if (await choiceMenu(env, state, ch)) await reload(true) })
+    if (ch.plan) for (const l of ch.plan.legs) legRow(table, l)
+  })
+  K.line(table, `${hm(res.fetchedAt)} 조회 · 경로를 누르면 내 경로 지정·카카오맵\n실시간: 버스·지하철 도착 정보 / 추정: 카카오 소요시간 기준`, { small: true, height: 50 })
 }
 
 // ── 날씨 ──
@@ -2163,18 +2230,26 @@ function renderWeather (table, state) {
   if (!wx) { K.line(table, state.weatherLoading ? '날씨 조회 중…' : '날씨 정보 없음', { small: true }); return }
   if (!wx.ok) { K.line(table, '날씨 조회 불가 (' + wx.error + ')', { tone: 'danger', height: 50 }); return }
   const b = wx.brief
-  K.kv(table, '지금', `${W.deg(b.now.temp)} ${b.now.sky.word}`, { note: `체감 ${W.deg(b.now.feel)}${b.now.wind != null ? ' · 바람 ' + Math.round(b.now.wind) + 'm/s' : ''}` })
-  K.line(table, b.headline.text, { bold: true, tone: b.headline.tone === 'warm' ? 'warm' : b.headline.tone === 'cold' ? 'cold' : 'ink' })
-  K.kv(table, `${b.dayLabel} 최고 / 최저`, `${W.deg(b.hi)} / ${W.deg(b.lo)}`)
-  for (const r of b.table) {
-    const diff = r.diff == null ? '' : ` (${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}, ${TONE_WORD[r.tone]})`
-    K.kv(table, `${b.dayLabel} ${r.name}`, `${W.deg(r.cur)}${diff}`, { tone: r.tone === 'same' ? 'ink' : r.tone, note: `${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)}` })
-  }
-  K.kv(table, '우산', b.umbrella.label, {
-    tone: b.umbrella.level >= 2 ? 'cold' : 'ink',
-    note: b.umbrella.items.length ? b.umbrella.items.map(i => `${i.name} ${W.UMBRELLA[i.state].label.replace(/ (권장|주의)$/, '')}`).join(' · ') + (b.rain ? ' · ' + b.rain.text : '') : '남은 시간대 없음'
-  })
+  const h = b.headline
+  const tone = h.tone === 'same' ? 'ink' : h.tone
+  K.cells(table, [
+    { text: `${W.deg(b.now.temp)} ${b.now.sky.word}`, size: 24, weight: 'bold', sub: `지금 · 체감 ${W.deg(b.now.feel)}${b.now.wind != null ? ' · 바람 ' + Math.round(b.now.wind) + 'm/s' : ''}`, w: 60 },
+    { text: `${W.deg(b.hi)} / ${W.deg(b.lo)}`, size: 17, weight: 'semibold', sub: `${b.dayLabel} 최고 / 최저`, right: true, w: 40 }
+  ], { height: 66 })
+  K.line(table, (h.tone === 'warm' ? '▲ ' : h.tone === 'cold' ? '▼ ' : '= ') + h.text, { bold: true, tone })
+  K.cells(table, [
+    { text: b.umbrella.label, size: 16, weight: b.umbrella.level >= 1 ? 'bold' : null, tone: b.umbrella.level >= 2 ? 'cold' : 'ink', sub: b.umbrella.items.length ? b.umbrella.items.map(i => `${i.name} ${W.UMBRELLA[i.state].label.replace(/ (권장|주의)$/, '')}`).join(' · ') + (b.rain ? ' · ' + b.rain.text : '') : '남은 시간대 없음', w: 100 }
+  ], { height: 56 })
   if (b.outfit) K.line(table, b.outfit.lines[0], { bold: true, sub: b.outfit.lines[1], height: 56 })
+  for (const r of b.table) {
+    const diff = r.diff == null ? '' : `${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}° ${TONE_WORD[r.tone]}`
+    K.cells(table, [
+      { text: `${b.dayLabel} ${r.name}`, size: 14, tone: 'sub', w: 44 },
+      { text: W.deg(r.cur), size: 16, weight: 'semibold', right: true, w: 18 },
+      { text: `${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)}`, size: 13, tone: 'sub', right: true, w: 20 },
+      { text: diff, size: 13, weight: 'semibold', tone: r.tone === 'same' ? 'sub' : r.tone, right: true, w: 18 }
+    ], { height: 38 })
+  }
   K.line(table, `Open-Meteo 예보 · ${hm(wx.fetchedAt)} 조회${wx.stale ? ' (지난 자료)' : ''} · 어제 값은 관측이 아닌 모델값`, { small: true, height: 40 })
 }
 
@@ -2186,17 +2261,23 @@ function render (env, table, state) {
   const dirLabel = R.DIR_LABEL[state.dir]
   const pinned = s.routes[state.dir]
 
-  K.header(table, 'My Daily', '날씨 · 출퇴근 경로 · 버스·지하철 실시간')
-  renderWeather(table, state)
+  K.header(table, 'My Daily', '출퇴근 경로 · 버스·지하철 실시간 · 날씨')
+  K.cells(table, [
+    { text: state.dir === 'toWork' ? '출근  집 → 회사' : '퇴근  회사 → 집', size: 17, weight: 'bold', sub: '누르면 방향 바꾸기', w: 70 },
+    { text: '새로 조회', size: 15, weight: 'semibold', tone: 'accent', right: true, w: 30 }
+  ], {
+    height: 56,
+    onSelect: async () => {
+      const i = await K.choose('경로', [`${state.dir === 'toWork' ? '퇴근' : '출근'}으로 바꾸기`, '지금 방향 새로 조회'])
+      if (i < 0) return
+      if (i === 0) { state.dir = state.dir === 'toWork' ? 'toHome' : 'toWork'; state.result = null }
+      await load(env, table, state)
+    }
+  })
+  renderResult(table, env, state, reload)
 
   K.space(table)
-  K.header(table, '경로')
-  K.kv(table, '방향', state.dir === 'toWork' ? '출근 (집 → 회사)' : '퇴근 (회사 → 집)', {
-    note: '누르면 바꾸기',
-    onSelect: async () => { state.dir = state.dir === 'toWork' ? 'toHome' : 'toWork'; state.result = null; await load(env, table, state) }
-  })
-  K.action(table, '경로 새로 조회', () => load(env, table, state))
-  renderResult(table, env, state, reload)
+  renderWeather(table, state)
 
   K.space(table)
   K.header(table, `${dirLabel} 내 경로`)
@@ -2301,6 +2382,7 @@ const PALETTE = {
 }
 
 function color (name) {
+  if (typeof name === 'string' && name[0] === '#') return new Color(name)
   const p = PALETTE[name] || PALETTE.ink
   return Color.dynamic(new Color(p[0]), new Color(p[1]))
 }
@@ -2330,6 +2412,30 @@ function kv (table, label, value, opts = {}) {
   v.rightAligned()
   v.titleFont = Font.semiboldSystemFont(15)
   v.titleColor = color(opts.tone || 'ink')
+  if (opts.onSelect) { r.onSelect = opts.onSelect; r.dismissOnSelect = false }
+  table.addRow(r)
+  return r
+}
+
+function fontOf (size, weight) {
+  return weight === 'bold' ? Font.boldSystemFont(size) : weight === 'semibold' ? Font.semiboldSystemFont(size) : Font.systemFont(size)
+}
+
+/**
+ * 여러 칸 한 줄. cells: [{ text, sub, size, weight, tone, w(비율), right }]
+ * tone 은 팔레트 이름 또는 '#RRGGBB'
+ */
+function cells (table, list, opts = {}) {
+  const r = new UITableRow()
+  r.height = opts.height || 44
+  for (const c of list) {
+    const cell = r.addText(String(c.text == null ? '–' : c.text), c.sub || null)
+    if (c.w) cell.widthWeight = c.w
+    if (c.right) cell.rightAligned()
+    cell.titleFont = fontOf(c.size || 15, c.weight)
+    cell.titleColor = color(c.tone || 'ink')
+    if (c.sub) { cell.subtitleFont = fontOf(c.subSize || 12, c.subWeight); cell.subtitleColor = color(c.subTone || 'sub') }
+  }
   if (opts.onSelect) { r.onSelect = opts.onSelect; r.dismissOnSelect = false }
   table.addRow(r)
   return r
@@ -2399,12 +2505,22 @@ async function ask (title, message, current, placeholder) {
   return a.textFieldValue(0)
 }
 
-module.exports = { header, kv, line, action, space, confirm, notice, choose, ask, color }
+module.exports = { cells, header, kv, line, action, space, confirm, notice, choose, ask, color }
 
   },
   "ui/widget": function (module, exports, require) {
-// 홈 화면 위젯 — "내 경로" 하나, 큰 위젯은 위에 날씨 2줄 (Scriptable 전역 사용: ListWidget, Color, Font, SFSymbol, URLScheme)
-// 규칙: 색만으로 상태를 구분하지 않는다(글자 병기), 이모지 없음.
+// 홈 화면 위젯 — "내 경로" 하나, 큰 위젯은 날씨 포함
+// Scriptable 전역 사용: ListWidget, WidgetStack, Color, Font, SFSymbol, Size, URLScheme
+//
+// 규칙: 색만으로 상태를 구분하지 않는다 (노선 배지에는 번호 글자, 구간마다 "실시간/추정/막차" 글자), 이모지 없음.
+// 구성 (위 → 아래)
+//   [큰 위젯] 날씨 2줄
+//   출근 · 내 경로
+//   11:27 출발                출발까지 09:12   ← 카운트다운은 위젯이 다시 그려지지 않아도 줄어든다
+//   12:35 도착 · 일부 추정
+//   [2] 정류장·역      11:52  추정           ← 노선색 배지 + 탑승 정류장 + 탑승 시각 + 상태
+//   [큰 위젯] 오늘 날씨(우산 시간대·옷차림), [세로로 긴 위젯] 어제 비교표
+//   교통 11:18 조회                [새로고침]
 
 const R = require('../route')
 const W = require('../weather')
@@ -2415,22 +2531,28 @@ const PALETTE = {
   ink: ['#1C1C1E', '#F2F2F7'],
   sub: ['#6C6C70', '#AEAEB2'],
   accent: ['#4B49C9', '#8E8CFF'],
+  ok: ['#1E7B34', '#30D158'],
   caution: ['#7A5600', '#FFD60A'],
   danger: ['#C4231A', '#FF6961'],
   warm: ['#B24A00', '#FF9F0A'],
   cold: ['#0A5BC4', '#64B5FF'],
   same: ['#6C6C70', '#AEAEB2']
 }
+const KIND_TONE = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
 
 function color (name) {
   const p = PALETTE[name] || PALETTE.ink
   return Color.dynamic(new Color(p[0]), new Color(p[1]))
 }
 
+function font (size, weight) {
+  return weight === 'bold' ? Font.boldSystemFont(size) : weight === 'semibold' ? Font.semiboldSystemFont(size) : Font.systemFont(size)
+}
+
 function text (parent, s, size, weight, tone, lines = 1) {
   const t = parent.addText(String(s))
-  t.font = weight === 'bold' ? Font.boldSystemFont(size) : weight === 'semibold' ? Font.semiboldSystemFont(size) : Font.systemFont(size)
-  t.textColor = color(tone || 'ink')
+  t.font = font(size, weight)
+  t.textColor = typeof tone === 'object' && tone ? tone : color(tone || 'ink')
   t.lineLimit = lines
   t.minimumScaleFactor = 0.7
   return t
@@ -2447,7 +2569,76 @@ function symbol (parent, name, size, tone) {
   return img
 }
 
-/** 큰 위젯 날씨 2줄: '3° 맑음 · 오늘 최고 8° 최저 -2°' / '어제보다 4°C 추워요 · 우산 필요 없음' */
+/** 밝은 노선색(노랑 등) 위에는 검은 글자 */
+function inkOn (hex) {
+  const n = parseInt(hex.slice(1), 16)
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 165 ? '#1C1C1E' : '#FFFFFF'
+}
+
+/** 노선 배지: 노선색 둥근 칸 + 번호 */
+function badge (parent, l, size) {
+  const st = R.lineStyle(l)
+  const b = parent.addStack()
+  b.backgroundColor = new Color(st.color)
+  b.cornerRadius = 5
+  b.setPadding(1, 5, 1, 5)
+  b.centerAlignContent()
+  text(b, st.label, size, 'bold', new Color(inkOn(st.color)))
+  return b
+}
+
+/** 구간 한 줄: [배지] 정류장 ……… 11:52 추정 */
+function legRow (w, l) {
+  const row = w.addStack()
+  row.centerAlignContent()
+  badge(row, l, 11)
+  row.addSpacer(6)
+  const realtime = l.kind === 'realtime'
+  text(row, l.from, 13, null, realtime ? 'ink' : 'sub')
+  row.addSpacer()
+  text(row, hm(l.boardAt), 14, 'semibold', realtime ? 'ink' : 'sub')
+  row.addSpacer(5)
+  const kind = R.kindLabel(l)
+  const tag = row.addStack()
+  tag.size = new Size(30, 0)
+  tag.addSpacer()
+  text(tag, kind, 10, 'semibold', KIND_TONE[kind])
+  return row
+}
+
+/** 큰 글자 줄: 왼쪽 출발(또는 도착) 시각, 오른쪽 남은 시간 카운트다운. 둘째 줄 내용을 돌려준다 */
+function hero (w, v, size) {
+  const p = v.mine.plan
+  const row = w.addStack()
+  row.centerAlignContent()
+  if (!p.firstRealtime) {
+    text(row, `${hm(p.arriveAt)} 도착`, size, 'bold', 'ink')
+    return ['지금 출발 기준 · 추정', 'caution']
+  }
+  const left = p.leaveBy - Date.now()
+  const soon = left < 60000
+  text(row, soon ? '지금 출발' : `${hm(p.leaveBy)} 출발`, size, 'bold', soon ? 'danger' : 'ink')
+  if (!soon) {
+    // 카운트다운: 위젯이 다시 그려지지 않아도 iOS가 줄여 준다 (WidgetDate 타이머 표시)
+    row.addSpacer()
+    const right = row.addStack()
+    right.layoutVertically()
+    const lab = right.addStack()
+    lab.addSpacer()
+    text(lab, '출발까지', 10, null, 'sub')
+    const d = right.addDate(new Date(p.leaveBy))
+    d.applyTimerStyle()
+    d.rightAlignText()
+    d.font = Font.semiboldSystemFont(size >= 26 ? 20 : 15)
+    d.textColor = color(left < 5 * 60000 ? 'danger' : 'accent')
+    d.lineLimit = 1
+  }
+  const est = p.legs.some(l => l.kind !== 'realtime')
+  return [`${hm(p.arriveAt)} 도착${est ? ' · 일부 추정' : ''}`, 'sub']
+}
+
+/** 날씨 2줄: '3° 맑음 · 오늘 8° / -2°' / '어제보다 4°C 추워요 …… 우산 필요 없음' */
 function weatherRows (w, wx) {
   if (!wx || !wx.ok) {
     text(w, '날씨 조회 불가' + (wx && wx.error ? ` (${wx.error})` : ''), 12, null, 'sub')
@@ -2456,33 +2647,25 @@ function weatherRows (w, wx) {
   const b = wx.brief
   const r1 = w.addStack()
   r1.centerAlignContent()
-  symbol(r1, b.now.sky.symbol, 16, 'ink')
+  symbol(r1, b.now.sky.symbol, 18, 'ink')
   r1.addSpacer(6)
-  text(r1, W.deg(b.now.temp), 20, 'bold', 'ink')
+  text(r1, W.deg(b.now.temp), 22, 'bold', 'ink')
   r1.addSpacer(6)
   text(r1, `${b.now.sky.word} · ${b.dayLabel} 최고 ${W.deg(b.hi)} 최저 ${W.deg(b.lo)}`, 13, null, 'sub')
+  w.addSpacer(2)
   const r2 = w.addStack()
   r2.centerAlignContent()
   const h = b.headline
   symbol(r2, h.tone === 'warm' ? 'arrow.up' : h.tone === 'cold' ? 'arrow.down' : 'equal', 11, h.tone)
   r2.addSpacer(4)
   text(r2, h.text, 13, 'semibold', h.tone)
-  r2.addSpacer(6)
-  symbol(r2, b.umbrella.symbol, 11, b.umbrella.level >= 2 ? 'cold' : 'sub')
+  r2.addSpacer()
+  symbol(r2, b.umbrella.symbol, 12, b.umbrella.level >= 2 ? 'cold' : 'sub')
   r2.addSpacer(3)
-  text(r2, b.umbrella.label, 13, b.umbrella.level >= 1 ? 'semibold' : null, b.umbrella.level >= 1 ? 'ink' : 'sub')
+  text(r2, b.umbrella.label, 13, b.umbrella.level >= 1 ? 'semibold' : null, b.umbrella.level >= 2 ? 'cold' : b.umbrella.level >= 1 ? 'ink' : 'sub')
 }
 
-/**
- * @param {object} v
- * @param {'toWork'|'toHome'} v.dir
- * @param {string|null} v.message 경로 대신 보여 줄 안내 (내 경로 없음·오류)
- * @param {{plan, route}|null} v.mine
- * @param {number} v.fetchedAt
- * @param {object|null} v.weather 큰 위젯용 { ok, brief, fetchedAt, stale, error }
- * @param {string} family small|medium|large
- */
-/** 큰 위젯 아래쪽 빈 곳: 우산 시간대·옷차림. 세로로 긴 위젯은 시간대 비교표까지 */
+/** 큰 위젯 아래쪽: 우산 시간대·옷차림. 세로로 긴 위젯은 시간대 비교표까지 */
 function weatherDetail (w, wx, tall) {
   if (!wx || !wx.ok) return
   const b = wx.brief
@@ -2494,15 +2677,32 @@ function weatherDetail (w, wx, tall) {
     text(w, b.outfit.lines[1], 13, null, 'sub')
   }
   if (!tall) return
-  w.addSpacer(8)
+  w.addSpacer(10)
   text(w, b.evening ? '내일과 오늘 같은 시각' : '오늘과 어제 같은 시각', 12, 'semibold', 'accent')
   w.addSpacer(3)
   for (const r of b.table) {
-    const diff = r.diff == null ? '' : `  ${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}°`
-    text(w, `${r.name}  ${W.deg(r.cur)} (${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)})${diff}`, 13, null, r.tone === 'same' ? 'ink' : r.tone)
+    const row = w.addStack()
+    row.centerAlignContent()
+    text(row, r.name, 13, null, 'sub')
+    row.addSpacer()
+    text(row, W.deg(r.cur), 14, 'semibold', 'ink')
+    const d = row.addStack()
+    d.size = new Size(96, 0)
+    d.addSpacer()
+    const diff = r.diff == null ? '' : ` (${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}°)`
+    text(d, `${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)}${diff}`, 12, null, r.tone === 'same' ? 'sub' : r.tone)
   }
 }
 
+/**
+ * @param {object} v
+ * @param {'toWork'|'toHome'} v.dir
+ * @param {string|null} v.message 경로 대신 보여 줄 안내 (내 경로 없음·오류)
+ * @param {{plan, route}|null} v.mine
+ * @param {number} v.fetchedAt
+ * @param {object|null} v.weather 큰 위젯용 { ok, brief, fetchedAt, stale, error }
+ * @param {string} family small|medium|large|extraLarge|extraLargePortrait
+ */
 function buildWidget (v, family) {
   const w = new ListWidget()
   w.backgroundColor = color('bg')
@@ -2512,37 +2712,38 @@ function buildWidget (v, family) {
   // 세로로 긴 위젯(extraLargePortrait 등)은 큰 위젯 + 날씨 비교표
   const tall = /^extraLarge/.test(family || '')
   const large = family === 'large' || tall
+
   if (large) {
     weatherRows(w, v.weather)
-    w.addSpacer(8)
+    w.addSpacer(10)
   }
   text(w, `${R.DIR_LABEL[v.dir]} · 내 경로`, small ? 12 : 13, 'semibold', 'accent')
-  w.addSpacer(small ? 4 : 6)
+  w.addSpacer(small ? 2 : 3)
 
   if (v.message || !v.mine) {
     text(w, v.message || '앱에서 내 경로를 지정해 주세요', small ? 13 : 15, 'semibold', 'ink', 4)
   } else {
-    const p = v.mine.plan
-    if (p.firstRealtime) {
-      const leave = p.leaveBy - v.fetchedAt < 60000 ? '지금 출발' : `${hm(p.leaveBy)} 출발`
-      text(w, leave, small ? 22 : 26, 'bold', 'ink')
-      text(w, `${hm(p.arriveAt)} 도착${p.legs.some(l => l.kind !== 'realtime') ? ' · 일부 추정' : ''}`, small ? 13 : 15, 'semibold', 'sub')
-    } else {
-      text(w, `${hm(p.arriveAt)} 도착`, small ? 22 : 26, 'bold', 'ink')
-      text(w, '지금 출발 기준 · 추정', small ? 12 : 13, null, 'caution')
-    }
-    if (!small) {
-      w.addSpacer(6)
-      const max = tall ? 8 : large ? 5 : 3
-      for (const l of p.legs.slice(0, max)) text(w, R.legLine(l), 13, null, l.kind === 'realtime' ? 'ink' : 'sub')
-      if (large) {
-        w.addSpacer(6)
-        text(w, v.mine.route.summary, 12, null, 'sub', 2)
+    const line2 = hero(w, v, small ? 22 : large ? 30 : 24)
+    text(w, line2[0], small ? 12 : 14, 'semibold', line2[1])
+    if (small) {
+      // 작은 위젯: 첫 구간 배지 + 탑승 정류장
+      const l = v.mine.plan.legs[0]
+      if (l) {
+        w.addSpacer(4)
+        const row = w.addStack()
+        row.centerAlignContent()
+        badge(row, l, 10)
+        row.addSpacer(4)
+        text(row, l.from, 11, null, 'sub')
       }
+    } else {
+      w.addSpacer(large ? 8 : 5)
+      const legs = v.mine.plan.legs.slice(0, tall ? 8 : large ? 5 : 3)
+      legs.forEach((l, i) => { legRow(w, l); if (i < legs.length - 1) w.addSpacer(large ? 5 : 2) })
     }
   }
   if (large) {
-    w.addSpacer(tall ? 14 : 10)
+    w.addSpacer(tall ? 16 : 12)
     weatherDetail(w, v.weather, tall)
   }
   w.addSpacer()
@@ -2562,7 +2763,7 @@ function buildWidget (v, family) {
   return w
 }
 
-module.exports = { buildWidget }
+module.exports = { buildWidget, inkOn }
 
   },
   "weather": function (module, exports, require) {

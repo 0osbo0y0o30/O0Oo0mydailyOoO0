@@ -161,7 +161,7 @@ function timeline (route, rt, nowMs) {
       note = r && r.error ? r.error : '실시간 없음'
     }
     if (firstBoard == null) firstBoard = board
-    legs.push({ type: step.type, name: legName(step), from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
+    legs.push({ type: step.type, name: legName(step), vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
     t = board + step.sec * 1000
   }
   const firstRealtime = !!legs[0] && legs[0].kind === 'realtime'
@@ -189,6 +189,44 @@ function legLine (l) {
   const what = l.type === 'SUBWAY' ? l.name : '버스 ' + l.name
   const tag = l.kind === 'realtime' ? (l.last ? ' 막차' : '') : ' 추정'
   return `${what} · ${l.from} ${hm(l.boardAt)}${tag}`
+}
+
+// 노선 색 (서울 지하철 공식 노선색, 서울 버스 유형색). 색은 꾸밈일 뿐, 노선 이름 글자를 항상 같이 쓴다.
+const SUBWAY_COLORS = [
+  [/^1호선/, '#0052A4'], [/^2호선/, '#00A84D'], [/^3호선/, '#EF7C1C'], [/^4호선/, '#00A5DE'], [/^5호선/, '#996CAC'],
+  [/^6호선/, '#CD7C2F'], [/^7호선/, '#747F00'], [/^8호선/, '#E6186C'], [/^9호선/, '#BDB092'],
+  [/신분당/, '#D4003B'], [/수인|분당/, '#F5A200'], [/경의|중앙/, '#77C4A3'], [/공항/, '#0090D2'], [/경춘/, '#0C8E72'],
+  [/우이/, '#B0CE18'], [/신림/, '#6789CA'], [/김포/, '#A17800'], [/서해/, '#81A914'], [/GTX/i, '#9A6292'], [/에버라인|용인/, '#56AD2D'], [/의정부/, '#FDA600'], [/인천\s*1/, '#7CA8D5'], [/인천\s*2/, '#ED8B00']
+]
+const BUS_COLORS = { trunk: '#3D5BAB', branch: '#53B332', express: '#E60012', circle: '#F2B70A', other: '#6B7A8F' }
+
+/** 버스 유형: 카카오 vehicles[].type 글자 → 없으면 서울 번호 규칙(3자리 간선, 4자리 지선, 9xxx 광역, 지명+숫자 마을) */
+function busKind (name, vtype) {
+  const t = String(vtype || '')
+  if (/광역|직행|좌석|급행|공항/.test(t)) return 'express'
+  if (/간선/.test(t)) return 'trunk'
+  if (/지선|마을|일반/.test(t)) return 'branch'
+  if (/순환/.test(t)) return 'circle'
+  const n = String(name || '').split('·')[0]
+  if (/^9\d{3}$/.test(n) || /^M\d/.test(n)) return 'express'
+  if (/^\d{3}$/.test(n)) return 'trunk'
+  if (/^\d{4}$/.test(n) || /^[가-힣]+\d+$/.test(n)) return 'branch'
+  return 'other'
+}
+
+/** 배지: { label, color } — 지하철 "2", "신분당", 버스 번호 */
+function lineStyle (l) {
+  if (l.type === 'SUBWAY') {
+    const hit = SUBWAY_COLORS.find(([re]) => re.test(l.name))
+    const m = /^(\d)호선/.exec(l.name)
+    return { label: m ? m[1] : l.name.replace(/선$/, ''), color: hit ? hit[1] : '#6B7A8F' }
+  }
+  return { label: l.name, color: BUS_COLORS[busKind(l.name, l.vtype)] }
+}
+
+/** 구간 상태 글자: 실시간 / 막차 / 추정 */
+function kindLabel (l) {
+  return l.kind === 'realtime' ? (l.last ? '막차' : '실시간') : '추정'
 }
 
 function dirOf (nowMs) {
@@ -230,4 +268,4 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }

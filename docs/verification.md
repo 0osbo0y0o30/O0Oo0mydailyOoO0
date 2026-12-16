@@ -251,3 +251,13 @@
 - 세로로 긴 위젯이 중간 위젯 모양으로 나와 아래가 비어 있었음 → `config.widgetFamily` 의 `extraLarge`/`extraLargePortrait` 를 큰 위젯으로 보고 날씨 비교표 추가 (값 목록: https://scriptable.app/docs/reference/config/)
 - 큰 위젯 아래 빈 곳 → 우산 시간대·옷차림 추가
 - 작은 위젯 버튼이 "새로/고침" 두 줄로 접힘 → "갱신"
+
+## 18. 보기 쉽게 다듬기 (0.5.3, 2026-12-16)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 카운트다운 | 공식 확인 | `WidgetStack.addDate(date)` + `WidgetDate.applyTimerStyle()` — 날짜까지 남은 시간을 iOS가 위젯을 다시 그리지 않고 표시 | https://scriptable.app/docs/reference/widgetdate/ |
+| 노선 배지 | 공식 확인 | `WidgetStack.backgroundColor`, `cornerRadius`, `setPadding`, `size` | https://scriptable.app/docs/reference/widgetstack/ |
+| 노선색 | 설계 | 서울 지하철 노선 공식색, 서울 버스 유형색(간선 파랑·지선 초록·광역 빨강·순환 노랑). 카카오 `vehicles[].type` 글자가 있으면 그것으로, 없으면 번호 규칙으로 추정. 색은 꾸밈이고 번호·이름 글자를 항상 함께 표시 | — |
+| 앱 화면 | 설계 | 경로를 맨 위로, 경로마다 큰 글자 "출발 → 도착"과 "N분 후", 구간은 노선·정류장·시각·실시간/추정 칸으로 나눔. 날씨는 그 아래 | — |
+| 실제 모양 | **기기 확인 필요** | 중간 위젯 높이에 3구간 + 버튼이 들어가는지, 카운트다운 칸 너비 | — |
