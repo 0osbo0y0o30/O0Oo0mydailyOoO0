@@ -103,10 +103,10 @@ function legRow (w, l, withAlt) {
   tag.size = new Size(30, 0)
   tag.addSpacer()
   text(tag, kind, 10, 'semibold', KIND_TONE[kind])
-  if (withAlt && l.alt) {
+  if (withAlt && (l.alt || l.missing)) {
     const a = w.addStack()
     a.setPadding(0, 2, 0, 0)
-    text(a, `다음 ${l.alt.name} ${hm(l.alt.at)}`, 11, null, 'sub')
+    text(a, l.alt ? `다음 ${l.alt.name} ${hm(l.alt.at)}` : `${l.missing.join('·')} 도착정보 없음`, 11, null, 'sub')
   }
   return row
 }

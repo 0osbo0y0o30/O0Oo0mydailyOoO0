@@ -177,7 +177,8 @@ function timeline (route, rt, nowMs) {
       note = r && r.error ? r.error : '실시간 없음'
     }
     if (firstBoard == null) firstBoard = board
-    legs.push({ type: step.type, name, alt, vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
+    const missing = r && r.ok && Array.isArray(r.missing) && r.missing.length ? r.missing : null
+    legs.push({ type: step.type, name, alt, missing, vtype: ((step.vehicles || [])[0] || {}).type || '', from: step.stops[0] || '', to: step.stops[step.stops.length - 1] || '', boardAt: board, kind, note, last })
     t = board + step.sec * 1000
   }
   const firstRealtime = !!legs[0] && legs[0].kind === 'realtime'

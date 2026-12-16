@@ -13,7 +13,7 @@ const { parseCoordinates, firstUrl } = require('./placeLink')
 const Q = require('./transit/quota')
 const H = require('./holidays')
 const W = require('./weather')
-const { publicApiError, distanceM, sameName } = require('./transit/common')
+const { publicApiError, distanceM, sameName, normRoute } = require('./transit/common')
 const { seoulDateKey } = require('./time')
 
 // Scriptable 에는 setTimeout 이 없으므로 Timer.schedule(ms, repeats, fn) 을 쓴다
@@ -114,6 +114,8 @@ async function searchBusStops (store, name, near, limit = 20) {
     run('ggBus', B.ggSearchUrl(key, name), B.parseGgStations)
   ])
   guard.save()
+  // 경기 버스 API 를 신청하지 않은 경우: 서울에서 찾았으면 경기 오류는 보여 주지 않는다
+  if (a.length) for (let i = errors.length - 1; i >= 0; i--) if (errors[i].startsWith('경기: ')) errors.splice(i, 1)
   const all = [...a, ...b].map(s => ({ ...s, distance: near ? distanceM(near, s) : null }))
   if (near) all.sort((x, y) => (x.distance == null ? 1e12 : x.distance) - (y.distance == null ? 1e12 : y.distance))
   return { stops: all.slice(0, limit), errors }
@@ -284,8 +286,12 @@ function createSession (store, timeoutS = 12) {
         const extra = saved && saved.stop ? (saved.extraStops || []) : []
         const b = await busArrivals(stop)
         const more = await Promise.all(extra.map(x => busArrivals(x).catch(() => null)))
-        const times = [b, ...more.filter(Boolean)].flatMap(x => R.busTimes(x.arrivals, names, x.fetchedAt)).sort((x, y) => x.at - y.at)
-        return { ok: true, times, names }
+        const got = [b, ...more.filter(Boolean)]
+        const times = got.flatMap(x => R.busTimes(x.arrivals, names, x.fetchedAt)).sort((x, y) => x.at - y.at)
+        // 고른 버스 중 이 정류장(번호) 도착 목록에 아예 없는 버스 → "도착정보 없음"으로 알려 준다
+        const listed = got.flatMap(x => x.arrivals.map(a => normRoute(a.route)))
+        const missing = names.length > 1 ? names.filter(n => !listed.includes(normRoute(n))) : []
+        return { ok: true, times, names, missing }
       } catch (e) {
         return { ok: false, times: [], error: clean(e), names: saved && saved.type === 'BUS' ? saved.names : null }
       }
