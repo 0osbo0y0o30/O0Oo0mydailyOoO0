@@ -689,3 +689,39 @@ test('앱 카드 화면: 오늘 근무 줄에서 야근으로 바꾸고, 설정�
   const day = JSON.parse(fs.readFileSync(path.join(lib, 'day.json'), 'utf8'))
   assert.deepEqual([day.date, day.status, day.endAt], ['2026-12-16', 'overtime', 21 * 60 + 30])
 })
+
+test('한 번 정한 뒤 고치기: 직접 넣은 버스 빼기·지우기, 묶은 정류장 하나씩 풀기, 내 경로 바꾸기·해제', async () => {
+  const leg0 = { ...MINE.legs[0], names: ['5530', '7777'], extraStops: [{ provider: 'seoul', id: '22002', name: '앞정류장', no: '22002' }] }
+  const lib = withSettings({ places: PLACES, routes: { toWork: { ...MINE, legs: [leg0, MINE.legs[1]] } } })
+  const saved = () => JSON.parse(fs.readFileSync(path.join(lib, 'settings.json'), 'utf8')).routes.toWork
+  // 버스 메뉴: 0 탈 버스 고르기, 1 버스 빼기: 5530, 2 버스 빼기: 7777, 3 정류장 바꾸기, 4 같은 정류장 묶기, 5 묶음 풀기: 22002
+  let e = makeEnv({ mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['bus:0', 'sheet:2', 'sheet:0'] })
+  await e.run()
+  assert.deepEqual(saved().legs[0].names, ['5530'])
+  assert.ok(e.out.web.pages.some(p => p.includes('버스 빼기: 7777') && p.includes('묶음 풀기: 앞정류장 (22002)')))
+  assert.ok(e.out.web.pages.some(p => p.includes('22001+22002 (2곳 묶음)')))
+  // 버스가 하나면 "버스 빼기" 없음 → 4번이 묶음 풀기
+  e = makeEnv({ mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['bus:0', 'sheet:3', 'sheet:0'] })
+  await e.run()
+  assert.equal(saved().legs[0].extraStops, undefined)
+  assert.equal(saved().legs[0].stop.id, '22001')
+  // 탈 버스 고르기에서 직접 넣은 버스는 해제하면 목록에서도 지워진다
+  e = makeEnv({ mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['bus:0', 'sheet:0', 'sheet:3', 'sheetok:1234', 'sheet:3', 'sheet:0', 'sheet:0'] })
+  await e.run()
+  const pick = e.out.web.pages.filter(p => p.includes('class="tt">탈 버스 고르기'))
+  assert.ok(pick.some(p => p.includes('● 1234 · 직접 입력 (누르면 지우기)')))
+  assert.ok(!pick[pick.length - 1].includes('1234'))
+  assert.deepEqual(saved().legs[0].names, ['5530'])
+  // 내 경로 줄: 다시 고르기 / 해제
+  e = makeEnv({ mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['unpin', 'sheet:1', 'sheet:0'] })
+  await e.run()
+  assert.equal(saved(), null)
+})
+
+test('휴가 기간은 지우지 않고 바꿀 수 있다', async () => {
+  const lib = withDay({ places: PLACES }, { leave: { from: '2026-12-20', to: '2026-12-22' } })
+  const e = makeEnv({ nowMs: WED('12:00'), mode: 'app', libDir: lib, web: ['day', 'sheet:7', 'sheetok:12-21', 'sheetok:12-24'] })
+  await e.run()
+  assert.ok(e.out.web.pages.some(p => p.includes('연차·휴가 기간 바꾸기 (2026-12-20 ~ 2026-12-22)') && p.includes('연차·휴가 기간 지우기')))
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(lib, 'day.json'), 'utf8')).leave, { from: '2026-12-21', to: '2026-12-24' })
+})
