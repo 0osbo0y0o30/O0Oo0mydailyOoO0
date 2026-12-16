@@ -463,10 +463,14 @@ test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은
   const tt = widgetText(T.out.widget)
   assert.match(tt, /^2° 비 · /m)
   assert.match(tt, /^(오늘|내일) 날씨$/m)
-  assert.match(tt, /^우산 필요 · /m)
+  // 아이콘 칸 + 제목·설명 두 줄: 우산(구간·비 시각), 옷차림
+  assert.match(tt, /^(오늘|내일) 날씨\n우산 필요\n출근길[^\n]*비[^\n]*\n패딩, 장갑, 목도리 추천\n/m)
+  assert.ok(T.out.widget.symbols.includes('tshirt'))
   // 시각 4칸: 이름·시각, 하늘 아이콘, 비 확률, 기온, 전날 대비(화살표 + 도), 전날 기온
   assert.match(tt, /^아침 7:30 (\d+% )?2° (7° 어제 9°|비슷 오늘 2°) 점심 12:00 .* 밤 21:00 /m)
   assert.ok(T.out.widget.symbols.filter(n => /^cloud/.test(n)).length >= 4)
+  // 비 확률 80%인 칸은 하늘 코드와 상관없이 비 아이콘
+  assert.ok(T.out.widget.symbols.some(n => /rain/.test(n)))
   const S = makeEnv({ family: 'small', mode: 'widget', widgetParameter: '출근', libDir: set() })
   await S.run()
   assert.match(widgetText(S.out.widget), /^\d\d:\d\d 조회 \[아이콘 새로고침\]$/m)
