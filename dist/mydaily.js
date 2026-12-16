@@ -1,4 +1,4 @@
-// My Daily 0.4.2 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.4.3 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -634,16 +634,21 @@ async function widgetView (store, dir) {
  * true 가 된다(공식 문서: "Shortcut actions run in the Scriptable app process"). 그래서 Parameter 로 구분한다.
  */
 function fromShortcut () {
-  const sp = args.shortcutParameter
-  if (sp == null) return false
-  if (typeof sp === 'string') return sp.trim() !== ''
-  return true
+  return shortcutText() !== ''
+}
+
+/**
+ * 단축어 입력을 글자로. 새 "Run Script" 동작의 Text 입력은 목록(["출근 force"])으로 올 수 있고,
+ * 예전 동작은 글자로 온다. 사전이면 값들을 쓴다.
+ */
+function shortcutText () {
+  const flat = v => v == null ? [] : Array.isArray(v) ? v.flatMap(flat) : typeof v === 'object' ? Object.values(v).flatMap(flat) : [String(v)]
+  return flat(args.shortcutParameter).join(' ').trim()
 }
 
 function inputText () {
   const q = args.queryParameters || {}
-  const sp = args.shortcutParameter
-  return [q.dir, q.force, q.mode, typeof sp === 'string' ? sp : '', config.runsInWidget ? args.widgetParameter : ''].filter(Boolean).join(' ')
+  return [q.dir, q.force, q.mode, shortcutText(), config.runsInWidget ? args.widgetParameter : ''].filter(Boolean).join(' ')
 }
 
 async function run (ctx) {

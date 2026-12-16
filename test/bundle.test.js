@@ -290,3 +290,14 @@ test('단축어 Run Script 는 앱 안에서 실행돼도(runsInApp) 앱 화면 
   assert.equal(a.out.table, null)
   assert.equal(a.out.notifications.length, 1)
 })
+
+test('새 Run Script 동작: Text 입력이 목록으로 와도 읽는다 (["퇴근 force"])', async () => {
+  const e = makeEnv({ mode: 'shortcut', inApp: true, shortcutParameter: ['퇴근 force'], libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await e.run()
+  assert.equal(e.out.table, null)
+  assert.equal(e.out.notifications.length, 1)
+  assert.equal(e.out.notifications[0].id, 'mydaily.route.toHome')
+  const d = makeEnv({ mode: 'shortcut', inApp: true, shortcutParameter: { text: '출근 force' }, libDir: withSettings({ places: PLACES, routes: { toWork: MINE } }) })
+  await d.run()
+  assert.equal(d.out.notifications[0].id, 'mydaily.route.toWork')
+})
