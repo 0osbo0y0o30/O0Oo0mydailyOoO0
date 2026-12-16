@@ -140,4 +140,16 @@ async function ask (title, message, current, placeholder) {
   return a.textFieldValue(0)
 }
 
-module.exports = { cells, header, kv, line, action, space, confirm, notice, choose, ask, color }
+/** 비밀 글자 입력 (가려진 칸). 취소하면 null */
+async function askSecret (title, message) {
+  const a = new Alert()
+  a.title = title
+  if (message) a.message = message
+  a.addSecureTextField('키', '')
+  a.addAction('저장')
+  a.addCancelAction('취소')
+  if ((await a.presentAlert()) === -1) return null
+  return a.textFieldValue(0)
+}
+
+module.exports = { askSecret, cells, header, kv, line, action, space, confirm, notice, choose, ask, color }

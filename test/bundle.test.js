@@ -53,7 +53,7 @@ function apiResponse (url) {
   return null
 }
 
-function makeEnv ({ web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+function makeEnv ({ widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
   const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
@@ -171,7 +171,7 @@ function makeEnv ({ web, family, oldScriptable, mode, inApp, libDir, shortcutPar
       reverseGeocode: async () => [{ locality: '어느구', subLocality: '어느동' }]
     },
     config: { runsInWidget: mode === 'widget', runsInApp: mode === 'app' || !!inApp, widgetFamily: mode === 'widget' ? (family || 'large') : null },
-    args: { queryParameters: query || {}, shortcutParameter: shortcutParameter || null, widgetParameter: widgetParameter || null, urls: [], plainTexts: [] },
+    args: { widgetAction: widgetAction || null, queryParameters: query || {}, shortcutParameter: shortcutParameter || null, widgetParameter: widgetParameter || null, urls: [], plainTexts: [] },
     Keychain: {
       contains: k => Object.prototype.hasOwnProperty.call(keys, k),
       get: k => { if (!(k in keys)) throw new Error('없음'); return keys[k] },
@@ -519,7 +519,13 @@ test('위젯: 묶은 정류장(번호가 나뉜 곳)도 같이 조회해 먼저 
 
 test('앱 카드 화면(HTML): 경로 카드·날씨 카드, 방향 바꾸기, 설정', async () => {
   const dir = withSettings({ places: PLACES, routes: { toWork: MINE } })
-  const e = makeEnv({ web: ['choice:0', 'sheet:-1', 'dir:toHome', 'settings', 'sheet:0'], mode: 'app', libDir: dir, query: { dir: 'toWork' } })
+  const NEWKEY = 'fedcba9876543210'.repeat(2) // 가짜 키 (점검기가 키로 오해하지 않게 나눠 씀)
+  const e = makeEnv({
+    web: ['choice:0', 'sheet:-1', 'dir:toHome', 'dir:toWork', 'settings', 'tog:skip', 'key:kakao', 'sheet:0', 'sheetok:' + NEWKEY, 'sheet:0', 'back'],
+    mode: 'app',
+    libDir: dir,
+    query: { dir: 'toWork' }
+  })
   await e.run()
   const pages = e.out.web.pages
   const first = pages.find(h => h.includes('class="pill mine"'))
@@ -531,22 +537,27 @@ test('앱 카드 화면(HTML): 경로 카드·날씨 카드, 방향 바꾸기, �
   assert.match(first, /class="temp">2°/)
   assert.ok(first.indexOf('data-a="choice:0"') < first.indexOf('id="weather"'), '경로가 날씨보다 위')
   assert.match(e.out.web.waitJs, /completion\(/)
-  // 퇴근으로 바꾸면 퇴근 경로를 다시 조회
-  const last = pages[pages.length - 1]
-  assert.match(last, /data-a="dir:toHome" class="on">퇴근/)
-  assert.match(last, /회사 → 집/)
-  // 경로 카드 메뉴는 화면 안 시트로 (iOS 알림창 아님), 취소하면 시트가 사라진다
+  assert.ok(pages.some(h => /data-a="dir:toHome" class="on">퇴근/.test(h) && /회사 → 집/.test(h)), '퇴근 경로')
+  // 경로 카드 메뉴는 화면 안 시트로 (iOS 알림창 아님)
   const menu = pages.find(h => h.includes('class="dim"'))
   assert.match(menu, /data-a="sheet:0">이 경로를 내 경로로 지정|data-a="sheet:0">카카오맵에서 열기/)
   assert.match(menu, /data-a="sheet:-1">취소/)
   assert.equal(e.out.alerts.length, 0)
-  // 설정: 안내 시트 → 카드 화면을 닫으면 목록 방식 설정이 뜬다 (경로 구획 없이)
-  assert.ok(pages.some(h => h.includes('왼쪽 위 닫기(Close)')))
-  const t = tableText(e.out.table)
-  assert.match(t, /^설정$/m)
-  assert.match(t, /앱을 열면\n[^\n]*\n카드 화면/)
-  assert.doesNotMatch(t, /새로 조회/)
+  assert.equal(e.out.table, null) // 목록 표는 띄우지 않음
+  // 설정도 카드 화면 안에서
+  const set = pages.find(h => h.includes('data-a="back"'))
+  assert.match(set, /data-a="set:home"/)
+  assert.match(set, /data-a="key:kakao"[\s\S]*저장됨/)
+  assert.match(set, /앱을 열면[\s\S]*카드 화면/)
+  assert.ok(pages.some(h => h.includes('type="password"')), '키는 가려진 칸')
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'))
+  assert.equal(saved.skipHolidays, false)
+  // 키는 Keychain 으로만, 화면에는 다시 나오지 않음
+  assert.ok(!pages.some(h => h.includes(NEWKEY)))
   noKeys(pages.join(''))
+  // 카카오 경로 호출: 처음 출근 1 + 퇴근 1. 90초 안에 출근으로 돌아오기·설정에서 돌아오기는 다시 부르지 않음
+  assert.equal(e.out.requests.filter(r => r.url.includes('publictraffic')).length, 2)
+  assert.match(pages[pages.length - 1], /data-a="dir:toWork" class="on">출근/)
 })
 
 test('앱 카드 화면: 위젯 날씨 카드로 열면 날씨가 먼저, 목록 화면 설정이면 목록', async () => {
@@ -565,4 +576,16 @@ test('버스 여러 개 중 정류장 도착 목록에 없는 버스는 "도착�
   const e = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: withSettings({ places: PLACES, routes: { toWork: { ...MINE, legs } } }) })
   await e.run()
   assert.match(widgetText(e.out.widget), /^7777 도착정보 없음$/m)
+})
+
+test('위젯: 새로고침 아이콘으로 다시 그리면 아래 줄에 "새로 고침함 HH:MM:SS"', async () => {
+  const set = () => withSettings({ places: PLACES, routes: { toWork: MINE } })
+  const e = makeEnv({ widgetAction: { id: 'refresh' }, mode: 'widget', widgetParameter: '출근', libDir: set() })
+  await e.run()
+  assert.match(widgetText(e.out.widget), /^새로 고침함 \d\d:\d\d:\d\d · 교통 \d\d:\d\d · 날씨 \d\d:\d\d 조회 \[아이콘 새로고침\]$/m)
+  assert.ok(e.out.widget.symbols.includes('checkmark.circle.fill'))
+  const a = makeEnv({ mode: 'widget', widgetParameter: '출근', libDir: set() })
+  await a.run()
+  assert.doesNotMatch(widgetText(a.out.widget), /새로 고침함/)
+  assert.ok(a.out.widget.refreshAfterDate instanceof Date || a.out.widget.refreshAfterDate)
 })

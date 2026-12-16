@@ -37,9 +37,9 @@ function formatKoreanDate (date) {
 }
 
 /** '07:05' (24시간제) */
-function formatTime (date) {
+function formatTime (date, withSeconds = false) {
   const p = seoulParts(date)
-  return `${pad2(p.hour)}:${pad2(p.minute)}`
+  return `${pad2(p.hour)}:${pad2(p.minute)}` + (withSeconds ? ':' + pad2(p.second) : '')
 }
 
 /** 'HH:MM' → 자정 기준 분. 형식이 틀리면 null */

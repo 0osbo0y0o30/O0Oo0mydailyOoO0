@@ -1,4 +1,4 @@
-// My Daily 0.7.3 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.8.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -786,7 +786,12 @@ async function run (ctx) {
 
   if (config.runsInWidget) {
     try {
-      Script.setWidget(buildWidget(await widgetView(store, dir, config.widgetFamily), config.widgetFamily))
+      const v = await widgetView(store, dir, config.widgetFamily)
+      // 위젯의 새로고침 아이콘(setAction id 'refresh')으로 다시 그려졌는지 → 아래 줄에 "새로 고침함"
+      v.manual = !!(args.widgetAction && args.widgetAction.id === 'refresh')
+      const off = await offDayFn(store).catch(() => null)
+      v.refreshMin = R.widgetRefreshMinutes(Date.now(), off ? off(seoulDateKey(new Date())) : false)
+      Script.setWidget(buildWidget(v, config.widgetFamily))
     } catch (e) {
       Script.setWidget(buildWidget({ dir, message: '화면을 그리지 못했어요. 눌러서 앱에서 열어 주세요', mine: null, fetchedAt: Date.now() }, config.widgetFamily))
       throw e
@@ -1299,6 +1304,18 @@ function dirOf (nowMs) {
   return T.seoulMinutesOfDay(new Date(nowMs)) < 14 * 60 ? 'toWork' : 'toHome'
 }
 
+/**
+ * 위젯 다시 그리기 요청 간격(분). 실제 시각은 iOS 가 정한다 — 출퇴근 시간대만 자주, 나머지는 드물게(호출 아끼기).
+ * 평일 06:00–09:30, 16:30–20:30 → 10분 / 심야 00–05시 → 120분 / 그 밖·쉬는 날 → 60분
+ */
+function widgetRefreshMinutes (nowMs, offDay) {
+  const m = T.seoulMinutesOfDay(new Date(nowMs))
+  if (m < 5 * 60) return 120
+  if (offDay) return 60
+  if ((m >= 6 * 60 && m < 9 * 60 + 30) || (m >= 16 * 60 + 30 && m < 20 * 60 + 30)) return 10
+  return 60
+}
+
 /** 단축어 입력 → { force, dir } ('force', '출근', '퇴근', '자동', 'toWork', 'toHome' 등, 섞어도 됨) */
 function parseInput (v) {
   const s = String(v || '').toLowerCase()
@@ -1334,7 +1351,7 @@ function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather }
   return { title: `${label} · ${main.labels.join('·')} · ${hm(nowMs)}`, body: lines.join('\n'), ok: true }
 }
 
-module.exports = { altText, busRideSecs, legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
+module.exports = { widgetRefreshMinutes, altText, busRideSecs, legStops, setLegStops, sameStopCandidates, busCandidates, setLegNames, busKind, lineStyle, kindLabel, projectByHeadway, DIR_LABEL, MAX_LEGS, signatureOf, cleanPinned, findPinned, choices, busTimes, subwayTimes, timeline, headline, legLine, dirOf, parseInput, buildMessage }
 
   },
   "secrets": function (module, exports, require) {
@@ -1538,9 +1555,9 @@ function formatKoreanDate (date) {
 }
 
 /** '07:05' (24시간제) */
-function formatTime (date) {
+function formatTime (date, withSeconds = false) {
   const p = seoulParts(date)
-  return `${pad2(p.hour)}:${pad2(p.minute)}`
+  return `${pad2(p.hour)}:${pad2(p.minute)}` + (withSeconds ? ':' + pad2(p.second) : '')
 }
 
 /** 'HH:MM' → 자정 기준 분. 형식이 틀리면 null */
@@ -2196,6 +2213,8 @@ const PLACE_LABEL = { home: '집', work: '회사' }
 const KEY_ORDER = ['kakao', 'seoulSubway', 'dataGoKr']
 
 const hm = ms => formatTime(new Date(ms))
+// 메뉴·확인창: 카드 화면에서는 화면 안 시트(env.ui), 목록 화면에서는 iOS 알림창(K)
+const U = env => env.ui || K
 const routeTitle = r => `${r.summary} · ${r.totalMin}분 · 환승 ${r.transfers}회`
 
 // ── 장소 ──
@@ -2206,13 +2225,13 @@ async function savePlacePoint (env, which, p) {
   const lon = Math.round(p.lon * 1e5) / 1e5
   const where = await F.describePoint(lat, lon)
   for (;;) {
-    const i = await K.choose(label + ' 위치 확인', ['이 위치로 저장', '지도에서 확인하기'],
+    const i = await U(env).choose(label + ' 위치 확인', ['이 위치로 저장', '지도에서 확인하기'],
       (p.name ? p.name + '\n' : '') + (where || '주소 확인 불가') + '\n(좌표는 이 아이폰에만 저장돼요)')
     if (i < 0) return false
     if (i === 1) { Safari.open('https://map.kakao.com/link/map/' + encodeURIComponent(p.name || label) + ',' + lat + ',' + lon); continue }
     break
   }
-  const name = await K.ask(label + ' 이름', '화면에 보일 짧은 이름', p.name || label)
+  const name = await U(env).ask(label + ' 이름', '화면에 보일 짧은 이름', p.name || label)
   if (name == null) return false
   const s = env.settings()
   s.places[which] = { name: name.trim().slice(0, 30) || label, lat, lon }
@@ -2223,7 +2242,7 @@ async function savePlacePoint (env, which, p) {
 async function savePlaceFromText (env, which, text) {
   const p = await F.resolvePlaceText(text)
   if (!p) {
-    await K.notice('좌표를 찾지 못했어요',
+    await U(env).notice('좌표를 찾지 못했어요',
       '이 링크에는 위치 좌표가 없어요.\n\nApple 지도에서 장소 → 공유 → "복사"로 받은 링크가 가장 잘 돼요. 카카오 키를 넣었다면 "이름으로 검색"을 써 보세요.')
     return false
   }
@@ -2237,13 +2256,13 @@ async function editPlace (env, which) {
   const opts = ['지도 앱 링크 붙여넣기', '지금 있는 곳으로 지정']
   if (Sec.has('kakao')) opts.push('이름으로 검색 (카카오)')
   if (cur) opts.push('지우기')
-  const i = await K.choose(label + ' 위치', opts, '지도 앱에 저장해 둔 ' + label + ' → 공유 → 복사 한 뒤 "링크 붙여넣기"를 고르세요.')
+  const i = await U(env).choose(label + ' 위치', opts, '지도 앱에 저장해 둔 ' + label + ' → 공유 → 복사 한 뒤 "링크 붙여넣기"를 고르세요.')
   if (i < 0) return
   const op = opts[i]
   if (op === '지도 앱 링크 붙여넣기') {
     let clip = ''
     try { clip = Pasteboard.pasteString() || '' } catch (e) { /* 클립보드 없음 */ }
-    const text = await K.ask(label + ' 링크', '복사한 지도 링크를 붙여넣으세요 (좌표 "37.5, 127.0" 도 돼요)', /https?:|\d+\.\d+/.test(clip) ? clip : '', '링크 또는 좌표')
+    const text = await U(env).ask(label + ' 링크', '복사한 지도 링크를 붙여넣으세요 (좌표 "37.5, 127.0" 도 돼요)', /https?:|\d+\.\d+/.test(clip) ? clip : '', '링크 또는 좌표')
     if (text) await savePlaceFromText(env, which, text)
   } else if (op === '지금 있는 곳으로 지정') {
     let loc
@@ -2251,20 +2270,20 @@ async function editPlace (env, which) {
       Location.setAccuracyToBest()
       loc = await Location.current()
     } catch (e) {
-      await K.notice('위치를 가져오지 못했어요', '설정 앱 → 개인정보 보호 및 보안 → 위치 서비스 → Scriptable 에서 위치 접근을 허용해 주세요.')
+      await U(env).notice('위치를 가져오지 못했어요', '설정 앱 → 개인정보 보호 및 보안 → 위치 서비스 → Scriptable 에서 위치 접근을 허용해 주세요.')
       return
     }
     await savePlacePoint(env, which, { lat: loc.latitude, lon: loc.longitude })
   } else if (op === '이름으로 검색 (카카오)') {
-    const q = await K.ask(label + ' 검색', '장소·건물·주소 이름', '', '검색어')
+    const q = await U(env).ask(label + ' 검색', '장소·건물·주소 이름', '', '검색어')
     if (!q || !q.trim()) return
     const near = which === 'work' ? s.places.home : s.places.work
     let list
-    try { list = await F.searchPlaces(env.store, q.trim(), near) } catch (e) { await K.notice('검색 실패', Sec.safeMessage(e)); return }
-    if (!list.length) { await K.notice('검색 결과 없음', '다른 이름으로 검색해 보세요'); return }
-    const j = await K.choose(label + ' 고르기', list.map(p => `${p.name} · ${p.address}`))
+    try { list = await F.searchPlaces(env.store, q.trim(), near) } catch (e) { await U(env).notice('검색 실패', Sec.safeMessage(e)); return }
+    if (!list.length) { await U(env).notice('검색 결과 없음', '다른 이름으로 검색해 보세요'); return }
+    const j = await U(env).choose(label + ' 고르기', list.map(p => `${p.name} · ${p.address}`))
     if (j >= 0) await savePlacePoint(env, which, list[j])
-  } else if (await K.confirm(label + ' 위치 지우기', '저장된 위치를 지울까요?', '지우기', true)) {
+  } else if (await U(env).confirm(label + ' 위치 지우기', '저장된 위치를 지울까요?', '지우기', true)) {
     s.places[which] = null
     env.saveSettings(s)
   }
@@ -2278,29 +2297,24 @@ async function keyMenu (env, name) {
   const opts = [has ? '키 바꾸기' : '키 넣기']
   if (has) opts.push('연결 테스트', '키 삭제')
   opts.push('키 받는 방법 (안내 문서)')
-  const i = await K.choose(info.label, opts, (has ? '저장됨 (값은 보여 주지 않아요)' : '아직 없어요') + '\n쓰는 곳: ' + info.use)
+  const i = await U(env).choose(info.label, opts, (has ? '저장됨 (값은 보여 주지 않아요)' : '아직 없어요') + '\n쓰는 곳: ' + info.use)
   if (i < 0) return
   const op = opts[i]
   if (op === '키 넣기' || op === '키 바꾸기') {
-    const a = new Alert()
-    a.title = info.label
-    a.message = '복사한 키를 붙여넣어 주세요. 이 아이폰의 Keychain 에만 저장돼요.'
-    a.addSecureTextField('키', '')
-    a.addAction('저장')
-    a.addCancelAction('취소')
-    if ((await a.presentAlert()) === -1) return
+    const v = await U(env).askSecret(info.label, '복사한 키를 붙여넣어 주세요. 이 아이폰의 Keychain 에만 저장돼요.')
+    if (v == null) return
     try {
-      const warn = Sec.set(name, a.textFieldValue(0))
-      await K.notice('저장했어요', (warn ? warn + '\n\n' : '') + '"연결 테스트"로 확인해 보세요.')
+      const warn = Sec.set(name, v)
+      await U(env).notice('저장했어요', (warn ? warn + '\n\n' : '') + '"연결 테스트"로 확인해 보세요.')
     } catch (e) {
-      await K.notice('저장하지 못했어요', Sec.safeMessage(e))
+      await U(env).notice('저장하지 못했어요', Sec.safeMessage(e))
     }
   } else if (op === '연결 테스트') {
     const r = await F.testKey(env.store, name)
     const fail = r.filter(x => !x.ok).length
-    await K.notice(fail ? `${fail}개 실패` : '모두 성공', r.map(x => `${x.ok ? '성공' : '실패'} · ${x.label}: ${x.message}`).join('\n') + (fail ? '\n\n방금 신청했다면 1시간쯤 뒤 다시 해 보세요.' : ''))
+    await U(env).notice(fail ? `${fail}개 실패` : '모두 성공', r.map(x => `${x.ok ? '성공' : '실패'} · ${x.label}: ${x.message}`).join('\n') + (fail ? '\n\n방금 신청했다면 1시간쯤 뒤 다시 해 보세요.' : ''))
   } else if (op === '키 삭제') {
-    if (await K.confirm('키 삭제', info.label, '삭제', true)) Sec.remove(name)
+    if (await U(env).confirm('키 삭제', info.label, '삭제', true)) Sec.remove(name)
   } else {
     Safari.open(DOCS + 'setup-02-api-keys.md')
   }
@@ -2308,8 +2322,6 @@ async function keyMenu (env, name) {
 
 // ── 경로 ──
 
-// 메뉴·확인창: 카드 화면에서는 화면 안 시트(env.ui), 목록 화면에서는 iOS 알림창(K)
-const U = env => env.ui || K
 
 /**
  * 버스 구간에서 탈 버스 고르기 (여러 개). 고른 버스 중 먼저 (목적지에) 도착하는 차로 계산한다.
@@ -2694,15 +2706,42 @@ function homeActions (env) {
       else await U(env).notice('집·회사 위치를 먼저 지정해 주세요')
     },
     notify: dir => env.sendNow(dir),
-    // 설정(목록 방식). 카드 화면이 닫힌 다음에 띄운다 (웹 화면 위에 다른 화면을 겹치지 않음)
-    async settings (dir) {
-      const before = JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
-      const table = new UITable()
-      table.showSeparators = true
-      const state = { mode: 'settings', dir, result: null, last: null }
-      render(env, table, state)
-      await table.present(false)
-      return before !== JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+    // ── 카드 화면 안 설정 ──
+    settingsInfo () {
+      const s = env.settings()
+      const ctx = env.ctx || {}
+      const st = updateStatusText(ctx.update, ctx.code || {})
+      return {
+        places: { home: s.places.home ? s.places.home.name : null, work: s.places.work ? s.places.work.name : null },
+        keys: KEY_ORDER.map(n => ({ name: n, label: Sec.KEYS[n].label, use: Sec.KEYS[n].use, has: Sec.has(n) })),
+        skipHolidays: s.skipHolidays,
+        widgetTap: s.widgetTap,
+        appView: s.appView,
+        version: (ctx.code && ctx.code.version) || '–',
+        update: st,
+        loader: (ctx.loader && ctx.loader.version) || '–',
+        usage: env.usage ? env.usage() : '',
+        legacy: !!(env.store.hasLegacy && env.store.hasLegacy())
+      }
+    },
+    // 경로 조회에 영향을 주는 설정이 바뀌었는지 보려고 (집·회사·내 경로·키)
+    routeKey () {
+      const s = env.settings()
+      return JSON.stringify([s.places, s.routes]) + KEY_ORDER.map(n => Sec.has(n)).join()
+    },
+    place: which => editPlace(env, which),
+    key: name => keyMenu(env, name),
+    toggle (what) {
+      const n = env.settings()
+      if (what === 'skip') n.skipHolidays = !n.skipHolidays
+      if (what === 'tap') n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'
+      if (what === 'view') n.appView = n.appView === 'list' ? 'html' : 'list'
+      env.saveSettings(n)
+    },
+    docs: () => Safari.open(DOCS + 'setup-03-shortcuts.md'),
+    async legacy () {
+      if (!await U(env).confirm('예전 데이터 지우기', '예전 위젯이 쓰던 출퇴근 기록·날씨·공지 임시 저장을 지워요. 지금 기능에는 영향이 없어요.', '지우기', true)) return
+      env.store.removeLegacy()
     }
   }
 }
@@ -2712,14 +2751,8 @@ async function runApp (env, dir, section) {
   // 카드 화면 (WebView). 없거나 실패하면 목록 화면으로
   if (env.settings().appView !== 'list' && typeof WebView !== 'undefined') {
     try {
-      const acts = homeActions(env)
-      // 카드 화면에서 "설정"을 고르고 닫으면 → 설정 → 다시 카드 화면
-      for (let sec = section; ;sec = null) {
-        const r = await require('./home').runHome(env, acts, dir, sec)
-        if (!r || r.after !== 'settings') return
-        dir = r.dir
-        await acts.settings(dir)
-      }
+      await require('./home').runHome(env, homeActions(env), dir, section)
+      return
     } catch (e) {
       console.error('카드 화면 실패, 목록 화면으로: ' + Sec.safeMessage(e))
     }
@@ -2771,6 +2804,7 @@ const ICON = {
   up: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   down: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   same: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 4.5h8M2 7.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  back: '<svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true"><path d="M10 2 2 10l8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   chevron: '<svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 }
 
@@ -2815,6 +2849,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system
 .row:first-of-type{border-top:0}
 .row .v{color:var(--sub);text-align:right;max-width:55%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row svg{color:var(--sub)}
+.row .v.ok{color:var(--ok)}.row .v.danger{color:var(--danger)}.row .v.caution{color:var(--caution)}
 .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .btn{flex:1;min-width:120px;text-align:center;padding:11px 8px;border-radius:12px;background:var(--chip);font-weight:600;font-size:15px}
 .msg{padding:14px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:12px}
@@ -2916,13 +2951,31 @@ function sheetHTML (sh) {
   if (!sh) return ''
   const head = `<div class="tt">${esc(sh.title)}</div>${sh.message ? `<div class="mm">${esc(sh.message)}</div>` : ''}`
   let body = ''
-  if (sh.kind === 'ask') {
-    body = `<input id="sheetin" value="${esc(sh.current || '')}" placeholder="${esc(sh.placeholder || '')}" autocomplete="off"><div class="op" data-a="sheetok">${esc(sh.okLabel || '저장')}</div>`
+  if (sh.kind === 'ask' || sh.kind === 'secret') {
+    body = `<input id="sheetin" ${sh.kind === 'secret' ? 'type="password" ' : ''}value="${esc(sh.current || '')}" placeholder="${esc(sh.placeholder || '')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="op" data-a="sheetok">${esc(sh.okLabel || '저장')}</div>`
   } else {
     body = sh.options.map((o, i) => `<div class="op${sh.destructive && i === 0 ? ' red' : ''}" data-a="sheet:${i}">${esc(o)}</div>`).join('')
   }
   const cancel = sh.noCancel ? '' : '<div class="op cx" data-a="sheet:-1">취소</div>'
   return `<div class="dim" data-a="sheet:-1"><div class="sheet" data-a="noop">${head}${body}${cancel}</div></div>`
+}
+
+/** 설정 화면 본문 (순수 함수). info: app.js homeActions.settingsInfo() — 키 값은 없고 "저장됨/없음"만 */
+function settingsBody (info) {
+  const row = (a, label, value, tone, note) => `<div class="row" data-a="${a}"><span>${esc(label)}${note ? `<div class="tiny">${esc(note)}</div>` : ''}</span><span class="sp"></span><span class="v${tone ? ' ' + tone : ''}">${esc(value)}</span>${ICON.chevron}</div>`
+  const card = (title, rows, sub) => `<div class="card"><div class="h">${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>${rows.join('')}</div>`
+  const plain = (label, value, tone) => `<div class="row"><span>${esc(label)}</span><span class="sp"></span><span class="v${tone ? ' ' + tone : ''}">${esc(value)}</span></div>`
+  const up = info.update || {}
+  return [
+    `<div class="top"><span class="ib" data-a="back" aria-label="뒤로">${ICON.back}</span><div class="sp" style="font-size:20px;font-weight:700">설정</div></div>`,
+    card('장소', [row('set:home', '집', info.places.home || '미지정', info.places.home ? '' : 'danger'), row('set:work', '회사', info.places.work || '미지정', info.places.work ? '' : 'danger')], '좌표는 이 아이폰에만'),
+    card('API 키', info.keys.map(k => row('key:' + k.name, k.label, k.has ? '저장됨' : '없음', k.has ? 'ok' : 'danger', k.use)), '값은 보여 주지 않아요'),
+    card('알림', [row('tog:skip', '주말·공휴일엔 알림 안 보냄', info.skipHolidays ? '켜짐' : '꺼짐', '', '자동 실행일 때만'), row('docs', '출퇴근 시간 자동 알림 만들기', '안내', '', '단축어 설정 문서')]),
+    card('위젯', [row('tog:tap', '경로 카드를 누르면', info.widgetTap === 'kakao' ? '카카오맵 경로' : '앱 경로 화면', '', '날씨 카드는 항상 My Daily 날씨')]),
+    card('앱 화면', [row('tog:view', '앱을 열면', info.appView === 'list' ? '목록 화면' : '카드 화면', '', '다음에 앱을 열 때부터')]),
+    info.legacy ? card('정리', [row('legacy', '예전 버전 데이터 지우기', '', 'danger', '이제 쓰지 않는 기록')]) : '',
+    card('정보', [plain('버전', info.version), plain('업데이트', up.text || '–', up.level === 'warn' ? 'caution' : up.level === 'ok' ? 'ok' : ''), plain('로더', info.loader), plain('오늘 호출 수', info.usage || '–')])
+  ].join('\n')
 }
 
 /**
@@ -2932,6 +2985,7 @@ function sheetHTML (sh) {
  * @param {number} nowMs
  */
 function homeBody (state, settings, nowMs) {
+  if (state.view === 'settings' && state.info) return settingsBody(state.info) + '\n' + sheetHTML(state.sheet)
   const res = state.result
   const parts = []
   parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
@@ -3016,7 +3070,9 @@ async function runHome (env, act, dir, section) {
     choose: async (title, options, message) => (await sheet({ title, message, options })).i,
     confirm: async (title, message, okLabel = '확인', destructive = false) => (await sheet({ title, message, options: [okLabel], destructive })).i === 0,
     notice: async (title, message) => { await sheet({ title, message, options: ['확인'], noCancel: true }) },
-    ask: async (title, message, current, placeholder) => { const r = await sheet({ kind: 'ask', title, message, current, placeholder }); return r.i === 0 ? r.value : null }
+    ask: async (title, message, current, placeholder) => { const r = await sheet({ kind: 'ask', title, message, current, placeholder }); return r.i === 0 ? r.value : null },
+    // 키 입력: 가려진 칸. 값은 바로 Keychain 으로 가고 화면에는 다시 넣지 않는다
+    askSecret: async (title, message) => { const r = await sheet({ kind: 'secret', title, message, placeholder: '키 붙여넣기' }); return r.i === 0 ? r.value : null }
   }
   try {
     return await homeLoop()
@@ -3026,32 +3082,45 @@ async function runHome (env, act, dir, section) {
 
   async function homeLoop () {
     const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String((e && e.message) || e) } })
-    const loadRoute = async () => {
+    // 경로 조회는 방향별로 이번 실행 동안만 기억 (90초 안에 방향을 다시 바꾸면 다시 부르지 않음). 저장은 안 함
+    const memo = {}
+    const loadRoute = async (force = true) => {
+      const m = memo[state.dir]
+      if (!force && m && Date.now() - m.at < 90000) { state.result = m.result; return }
       state.loading = true
       await draw()
       try { state.result = await act.load(state) } finally { state.loading = false }
+      memo[state.dir] = { at: Date.now(), result: state.result }
     }
+    const reloadAll = async () => { for (const k of Object.keys(memo)) delete memo[k]; await loadRoute() }
     await loadRoute()
     await wx
     for (;;) {
       if (closed) break
+      if (state.view === 'settings') state.info = act.settingsInfo()
       await draw()
       const a = await waitTap()
       if (a === 'close' || closed) break
       const [name, arg] = String(a).split(':')
-      if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute() } } else if (name === 'refresh') await loadRoute()
-      else if (name === 'settings') {
-        await env.ui.notice('설정 열기', '왼쪽 위 닫기(Close)를 누르면 설정이 열려요.\n설정을 닫으면 이 화면으로 돌아와요.')
-        state.after = 'settings'
-      } else if (name === 'choice') { if (await act.choice(state, Number(arg))) await loadRoute() } else if (name === 'bus') await act.bus(state, Number(arg))
-      else if (name === 'pickAll') { if (await act.pickAll(state)) await loadRoute() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await loadRoute() } else if (name === 'kakao') await act.kakao(state)
+      if (name === 'settings') { state.view = 'settings'; state.keyBefore = act.routeKey() } else if (name === 'back') {
+        state.view = 'home'
+        // 집·회사·키·내 경로가 바뀌었을 때만 다시 조회
+        if (act.routeKey() !== state.keyBefore) await reloadAll()
+      } else if (name === 'set') await act.place(arg)
+      else if (name === 'key') await act.key(arg)
+      else if (name === 'tog') act.toggle(arg)
+      else if (name === 'docs') act.docs()
+      else if (name === 'legacy') await act.legacy()
+      else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await loadRoute()
+      else if (name === 'choice') { if (await act.choice(state, Number(arg))) await reloadAll() } else if (name === 'bus') { const k = act.routeKey(); await act.bus(state, Number(arg)); if (act.routeKey() !== k) await loadRoute() }
+      else if (name === 'pickAll') { if (await act.pickAll(state)) await reloadAll() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await reloadAll() } else if (name === 'kakao') await act.kakao(state)
       else if (name === 'notify') state.last = await act.notify(state.dir)
     }
-    return { after: state.after || null, dir: state.dir }
+    return { dir: state.dir }
   }
 }
 
-module.exports = { homeHTML, homeBody, runHome, esc, waitJS }
+module.exports = { settingsBody, homeHTML, homeBody, runHome, esc, waitJS }
 
   },
   "ui/kit": function (module, exports, require) {
@@ -3197,7 +3266,19 @@ async function ask (title, message, current, placeholder) {
   return a.textFieldValue(0)
 }
 
-module.exports = { cells, header, kv, line, action, space, confirm, notice, choose, ask, color }
+/** 비밀 글자 입력 (가려진 칸). 취소하면 null */
+async function askSecret (title, message) {
+  const a = new Alert()
+  a.title = title
+  if (message) a.message = message
+  a.addSecureTextField('키', '')
+  a.addAction('저장')
+  a.addCancelAction('취소')
+  if ((await a.presentAlert()) === -1) return null
+  return a.textFieldValue(0)
+}
+
+module.exports = { askSecret, cells, header, kv, line, action, space, confirm, notice, choose, ask, color }
 
   },
   "ui/widget": function (module, exports, require) {
@@ -3440,13 +3521,21 @@ function refreshIcon (parent) {
 }
 
 /** 맨 아래 줄: 왼쪽 조회 시각, 오른쪽 아래 새로고침 아이콘 */
-function footer (w, label, inset = 0) {
+function footer (w, label, inset = 0, manual = false) {
   const f = w.addStack()
   f.bottomAlignContent()
   if (inset) f.setPadding(0, inset, 0, inset - 2)
   const t = f.addStack()
+  t.centerAlignContent()
   f.addSpacer()
   const ok = refreshIcon(f)
+  if (manual) {
+    // 새로고침 아이콘으로 방금 다시 조회함: 체크 표시 + 초까지 + 강조색 (다음 자동 갱신 때 원래대로)
+    symbol(t, 'checkmark.circle.fill', 10, 'accent')
+    t.addSpacer(3)
+    text(t, `새로 고침함 ${formatTime(new Date(), true)}` + (label ? ' · ' + label : ''), 10, 'semibold', 'accent')
+    return
+  }
   text(t, label + (ok ? '' : ' · 갱신은 iOS가 정해요'), 10, null, 'sub')
 }
 
@@ -3520,7 +3609,7 @@ function buildWidget (v, family) {
       }
     }
     w.addSpacer()
-    footer(w, `${hm(v.fetchedAt)} 조회`)
+    footer(w, v.manual ? '' : `${hm(v.fetchedAt)} 조회`, 0, v.manual)
   } else {
     w.url = appURL()
     w.setPadding(8, 8, medium ? 6 : 8, 8)
@@ -3535,10 +3624,10 @@ function buildWidget (v, family) {
     }
     w.addSpacer()
     const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
-    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6)
+    footer(w, `교통 ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual)
   }
-  // 출퇴근 시간대에는 10분 뒤 갱신을 요청 (실제 시각은 iOS가 결정)
-  w.refreshAfterDate = new Date(Date.now() + 10 * 60000)
+  // 출퇴근 시간대에는 10분, 그 밖에는 드물게 갱신을 요청 (실제 시각은 iOS가 결정)
+  w.refreshAfterDate = new Date(Date.now() + (v.refreshMin || 10) * 60000)
   return w
 }
 

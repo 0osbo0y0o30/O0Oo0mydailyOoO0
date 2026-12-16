@@ -245,3 +245,12 @@ test('버스 여러 개: 버스마다 소요시간이 다르면 먼저 "도착�
   ]
   assert.deepEqual(R.busRideSecs(routes, '가', '나'), { 200: 300, 100: 1200, 300: 1200 })
 })
+
+test('위젯 갱신 간격: 출퇴근 시간대만 10분, 그 밖 60분, 심야 120분', () => {
+  const at = hhmm => msAtSeoul('2026-12-16', Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3)))
+  assert.equal(R.widgetRefreshMinutes(at('07:00'), false), 10)
+  assert.equal(R.widgetRefreshMinutes(at('18:00'), false), 10)
+  assert.equal(R.widgetRefreshMinutes(at('12:00'), false), 60)
+  assert.equal(R.widgetRefreshMinutes(at('07:00'), true), 60)
+  assert.equal(R.widgetRefreshMinutes(at('02:00'), false), 120)
+})
