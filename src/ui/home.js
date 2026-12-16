@@ -69,9 +69,12 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system
 .wx{display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin-top:12px;font-size:14px}
 .wx span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
 .note{margin-top:10px;font-size:15px}
-.row{display:flex;align-items:center;gap:8px;padding:11px 0;border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;column-gap:8px;align-items:center;padding:11px 0;border-top:1px solid var(--line)}
 .row:first-of-type{border-top:0}
-.row .v{color:var(--sub);text-align:right;max-width:55%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .l{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .v{color:var(--sub);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:62vw}
+.row .n{grid-column:1/-1;margin-top:2px;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .n.full{font-size:15px;white-space:pre-line}
 .row svg{color:var(--sub)}
 .row .v.ok{color:var(--ok)}.row .v.danger{color:var(--danger)}.row .v.caution{color:var(--caution)}
 .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
@@ -161,18 +164,27 @@ function mineCard (settings, dir, state) {
   const pinned = settings.routes[dir]
   const label = R.DIR_LABEL[dir]
   const rows = []
-  rows.push(`<div class="row" data-a="unpin"><span>내 경로${pinned ? '<div class="tiny">누르면 다른 경로로 바꾸기·해제</div>' : ''}</span><span class="sp"></span><span class="v">${pinned ? esc(pinned.summary) : '미지정'}</span>${ICON.chevron}</div>`)
+  rows.push(rowHTML({ a: 'unpin', label: '내 경로', value: pinned ? pinned.summary : '미지정', note: pinned ? '누르면 다시 고르기·해제' : null }))
   if (pinned) {
     pinned.legs.forEach((leg, i) => {
       if (leg.type !== 'BUS') return
       const extra = (leg.extraStops || []).length
       const nos = R.legStops(leg).map(x => x.no).filter(Boolean).join('+')
-      rows.push(`<div class="row" data-a="bus:${i}"><span>버스 · ${esc(leg.from)}<div class="tiny">${nos ? esc(nos) + (extra ? ` (${extra + 1}곳 묶음)` : '') + ' · ' : ''}누르면 버스 빼기·정류장 바꾸기·묶음 풀기</div></span><span class="sp"></span><span class="v">${esc(leg.names.join(' · ') || '–')}</span>${ICON.chevron}</div>`)
+      // 정류장 이름은 길 수 있어 설명 줄로 (제목이 잘리지 않게)
+      rows.push(rowHTML({ a: 'bus:' + i, label: '버스', value: leg.names.join(' · ') || '–', note: (nos ? nos + (extra ? ` 묶음` : '') + ' · ' : '') + leg.from }))
     })
   }
   return `<div class="card"><div class="h">${label} 내 경로<small>알림·위젯에 나오는 경로</small></div>${rows.join('')}
 <div class="btns"><span class="btn" data-a="pickAll">전체 경로에서 고르기</span><span class="btn" data-a="kakao">카카오맵에서 열기</span><span class="btn" data-a="notify">${label} 알림 보내기</span></div>
 ${state.last ? `<div class="tiny" style="margin-top:10px;white-space:pre-line">${esc(state.last.title + '\n' + state.last.body)}</div>` : ''}</div>`
+}
+
+/**
+ * 목록 줄: 제목 · 값 · (누르는 줄이면 >) 한 줄, 설명은 그 아래 한 줄(전체 폭).
+ * 값은 오른쪽에 통째로 (길면 그 줄 안에서만 줄임표). 설명은 제목 칸에 끼워 넣지 않아 갑자기 줄바꿈되지 않는다.
+ */
+function rowHTML ({ a, label, value, tone, note, chevron = !!a }) {
+  return `<div class="row"${a ? ` data-a="${a}"` : ''}><span class="l">${esc(label)}</span><span class="v${tone ? ' ' + tone : ''}">${esc(value)}</span>${chevron ? ICON.chevron : '<span></span>'}${note ? `<div class="n">${esc(note)}</div>` : ''}</div>`
 }
 
 /** 화면 안 시트 (iOS 알림창 대신. 웹 화면 위에 다른 화면을 띄우지 않으려고) */
@@ -191,28 +203,30 @@ function sheetHTML (sh) {
 
 /** 설정 화면 본문 (순수 함수). info: app.js homeActions.settingsInfo() — 키 값은 없고 "저장됨/없음"만 */
 function settingsBody (info) {
-  const row = (a, label, value, tone, note) => `<div class="row" data-a="${a}"><span>${esc(label)}${note ? `<div class="tiny">${esc(note)}</div>` : ''}</span><span class="sp"></span><span class="v${tone ? ' ' + tone : ''}">${esc(value)}</span>${ICON.chevron}</div>`
+  const row = (a, label, value, tone, note) => rowHTML({ a, label, value, tone, note })
   const card = (title, rows, sub) => `<div class="card"><div class="h">${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>${rows.join('')}</div>`
-  const plain = (label, value, tone) => `<div class="row"><span>${esc(label)}</span><span class="sp"></span><span class="v${tone ? ' ' + tone : ''}">${esc(value)}</span></div>`
+  const plain = (label, value, tone) => rowHTML({ label, value, tone })
+  // 긴 값(오늘 호출 수 등): 제목 아래 줄에 통째로
+  const long = (label, value) => `<div class="row"><span class="l">${esc(label)}</span><span></span><span></span><div class="n full">${esc(value)}</div></div>`
   const up = info.update || {}
   return [
     `<div class="top"><span class="ib" data-a="back" aria-label="뒤로">${ICON.back}</span><div class="sp" style="font-size:20px;font-weight:700">설정</div></div>`,
     card('장소', [row('set:home', '집', info.places.home || '미지정', info.places.home ? '' : 'danger'), row('set:work', '회사', info.places.work || '미지정', info.places.work ? '' : 'danger')], '좌표는 이 아이폰에만'),
     info.work ? card('근무', [
       row('day', '오늘 근무', info.today ? info.today.label : '평소 근무', '', '야근·반차·재택·출장·휴가'),
-      row('work:hours', '근무시간', `${info.work.start}–${info.work.end}`, '', '출근 시간대 = 시작 2시간 전~시작 · 퇴근 = 끝~2시간 뒤'),
+      row('work:hours', '근무시간', `${info.work.start}–${info.work.end}`, '', '출퇴근 시간대: 시작 2시간 전 · 끝 2시간 뒤'),
       row('work:lunch', '점심시간', `${info.work.lunchStart}–${info.work.lunchEnd}`, '', '반차 계산에 써요'),
-      row('tog:live', '이동 중엔 지금 위치에서', info.liveRoute ? '켜짐' : '꺼짐', '', '출퇴근 시간대에 집·회사 밖이면 · 위치는 저장 안 함')
+      row('tog:live', '이동 중엔 지금 위치에서', info.liveRoute ? '켜짐' : '꺼짐', '', '출퇴근 중 집·회사 밖일 때 · 위치 저장 안 함')
     ], '출퇴근 시간대 기준') : '',
     card('API 키', info.keys.map(k => row('key:' + k.name, k.label, k.has ? '저장됨' : '없음', k.has ? 'ok' : 'danger', k.use)), '값은 보여 주지 않아요'),
     card('알림', [row('tog:skip', '주말·공휴일엔 알림 안 보냄', info.skipHolidays ? '켜짐' : '꺼짐', '', '자동 실행일 때만'), row('docs', '출퇴근 시간 자동 알림 만들기', '안내', '', '단축어 설정 문서')]),
     card('위젯', [
       row('tog:tap', '경로 카드를 누르면', info.widgetTap === 'kakao' ? '카카오맵 경로' : '앱 경로 화면', '', '날씨 카드는 항상 My Daily 날씨'),
-      row('tog:bg', '위젯 배경', info.widgetBg === 'glass' ? '투명(유리)' : '기본', '', info.glassOk ? '배경화면이 비치고 iOS가 유리 효과 · ⟳ 누르면 바로' : 'iOS 27.2 이상에서만 투명(유리) · 지금은 기본으로 보여요')
+      row('tog:bg', '위젯 배경', info.widgetBg === 'glass' ? '투명(유리)' : '기본', '', info.glassOk ? '배경화면이 비치는 유리 효과' : '투명(유리)은 iOS 27.2 이상에서만')
     ]),
     card('앱 화면', [row('tog:view', '앱을 열면', info.appView === 'list' ? '목록 화면' : '카드 화면', '', '다음에 앱을 열 때부터')]),
     info.legacy ? card('정리', [row('legacy', '예전 버전 데이터 지우기', '', 'danger', '이제 쓰지 않는 기록')]) : '',
-    card('정보', [plain('버전', info.version), plain('업데이트', up.text || '–', up.level === 'warn' ? 'caution' : up.level === 'ok' ? 'ok' : ''), plain('로더', info.loader), plain('오늘 호출 수', info.usage || '–')])
+    card('정보', [plain('버전', info.version), plain('업데이트', up.text || '–', up.level === 'warn' ? 'caution' : up.level === 'ok' ? 'ok' : ''), plain('로더', info.loader), long('오늘 호출 수', (info.usage || '–').split(' · ').join('\n'))])
   ].join('\n')
 }
 
