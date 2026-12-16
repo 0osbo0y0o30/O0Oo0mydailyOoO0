@@ -1,4 +1,4 @@
-// My Daily 0.10.3 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.10.4 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -3879,6 +3879,33 @@ function weatherRows (w, wx, extra) {
   }
 }
 
+/** 팔레트 색을 옅게 (아이콘 칸 바탕) */
+function tint (name, alpha) {
+  const p = PALETTE[name] || PALETTE.ink
+  return Color.dynamic(new Color(p[0], alpha), new Color(p[1], alpha))
+}
+
+/** 아이콘 칸(둥근 네모, 옅은 색 바탕) + 제목·설명 두 줄 */
+function infoRow (w, sym, tone, title, sub, titleTone) {
+  const row = w.addStack()
+  row.centerAlignContent()
+  const tile = row.addStack()
+  tile.size = new Size(30, 30)
+  tile.cornerRadius = 8
+  tile.backgroundColor = tint(tone === 'sub' ? 'sub' : tone, 0.18)
+  tile.centerAlignContent()
+  tile.addSpacer()
+  symbol(tile, sym, 15, tone)
+  tile.addSpacer()
+  row.addSpacer(10)
+  const col = row.addStack()
+  col.layoutVertically()
+  text(col, title, 14, 'semibold', titleTone || 'ink')
+  if (sub) text(col, sub, 12, null, 'sub')
+  row.addSpacer()
+  return row
+}
+
 /** 세로 스택 안에서 가운데 맞춘 한 줄 */
 function center (col, fill) {
   const line = col.addStack()
@@ -3894,11 +3921,15 @@ function weatherDetail (w, wx, tall) {
   if (!wx || !wx.ok) return
   const b = wx.brief
   text(w, `${b.dayLabel} 날씨`, 12, 'semibold', 'accent')
-  w.addSpacer(3)
-  text(w, W.umbrellaLine(b), 13, b.umbrella.level >= 1 ? 'semibold' : null, b.umbrella.level >= 2 ? 'cold' : 'ink', 2)
+  w.addSpacer(6)
+  // 아이콘 칸 + 제목·설명 2줄 (우산 / 옷차림). 색만으로 구분하지 않게 제목 글자에 상태를 쓴다
+  const u = b.umbrella
+  const where = u.items.filter(i => W.UMBRELLA[i.state].level >= 1).map(i => i.name).join('·')
+  const umbTone = u.level >= 2 ? 'cold' : u.level >= 1 ? 'accent' : 'sub'
+  infoRow(w, u.symbol, umbTone, u.label, u.level >= 1 ? [where, b.rain && b.rain.text].filter(Boolean).join(' · ') : (b.rain ? b.rain.text : '비 소식 없음'), u.level >= 2 ? 'cold' : 'ink')
   if (b.outfit) {
-    text(w, b.outfit.lines[0], 13, null, 'ink')
-    text(w, b.outfit.lines[1], 13, null, 'sub')
+    w.addSpacer(6)
+    infoRow(w, 'tshirt', 'accent', b.outfit.lines[0], b.outfit.lines[1] || '', 'ink')
   }
   if (!tall) return
   w.addSpacer(10)
@@ -4200,8 +4231,11 @@ function compareTable (pt, dayKey) {
     const cur = at(pt, 'T', msAtSeoul(dayKey, min))
     const diff = prev != null && cur != null ? cur - prev : null
     // 그 시각 하늘 (아이콘용). 18시 이후·6시 전은 밤 아이콘
-    const s = sky(at(pt, 'C', msAtSeoul(dayKey, min)), min >= 1080 || min < 360)
+    const night = min >= 1080 || min < 360
+    let s = sky(at(pt, 'C', msAtSeoul(dayKey, min)), night)
     const pop = at(pt, 'P', msAtSeoul(dayKey, min))
+    // 하늘 코드는 구름이어도 비 올 확률이 60% 이상이면 비 아이콘 (우산 줄과 어긋나지 않게)
+    if (pop != null && pop >= 60 && !/rain|drizzle|snow|sleet|bolt/.test(s.symbol)) s = { word: '비 가능성 높음', symbol: night ? 'cloud.moon.rain' : 'cloud.rain' }
     return { name, min, prev, cur, diff, tone: toneOf(diff), sky: s, pop }
   })
 }

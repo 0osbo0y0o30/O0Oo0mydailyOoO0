@@ -105,8 +105,11 @@ function compareTable (pt, dayKey) {
     const cur = at(pt, 'T', msAtSeoul(dayKey, min))
     const diff = prev != null && cur != null ? cur - prev : null
     // 그 시각 하늘 (아이콘용). 18시 이후·6시 전은 밤 아이콘
-    const s = sky(at(pt, 'C', msAtSeoul(dayKey, min)), min >= 1080 || min < 360)
+    const night = min >= 1080 || min < 360
+    let s = sky(at(pt, 'C', msAtSeoul(dayKey, min)), night)
     const pop = at(pt, 'P', msAtSeoul(dayKey, min))
+    // 하늘 코드는 구름이어도 비 올 확률이 60% 이상이면 비 아이콘 (우산 줄과 어긋나지 않게)
+    if (pop != null && pop >= 60 && !/rain|drizzle|snow|sleet|bolt/.test(s.symbol)) s = { word: '비 가능성 높음', symbol: night ? 'cloud.moon.rain' : 'cloud.rain' }
     return { name, min, prev, cur, diff, tone: toneOf(diff), sky: s, pop }
   })
 }
