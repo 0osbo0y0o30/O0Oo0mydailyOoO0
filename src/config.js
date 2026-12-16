@@ -14,7 +14,9 @@ const DEFAULT_SETTINGS = {
   // 주말·공휴일에는 자동 알림을 보내지 않음 (앱에서 "지금 보내기"는 항상 보냄)
   skipHolidays: true,
   // 위젯의 경로 카드를 누르면: 'app'(My Daily 경로 화면) | 'kakao'(카카오맵 경로)
-  widgetTap: 'app'
+  widgetTap: 'app',
+  // 앱 화면: 'html'(카드 화면, WebView) | 'list'(예전 목록 화면)
+  appView: 'html'
 }
 
 function cleanPlace (p) {
@@ -40,6 +42,7 @@ function mergeSettings (saved) {
   }
   if (typeof saved.skipHolidays === 'boolean') out.skipHolidays = saved.skipHolidays
   if (saved.widgetTap === 'kakao' || saved.widgetTap === 'app') out.widgetTap = saved.widgetTap
+  if (saved.appView === 'html' || saved.appView === 'list') out.appView = saved.appView
   return out
 }
 

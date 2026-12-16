@@ -1,4 +1,4 @@
-// My Daily 0.6.2 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.7.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "config": function (module, exports, require) {
@@ -18,7 +18,9 @@ const DEFAULT_SETTINGS = {
   // 주말·공휴일에는 자동 알림을 보내지 않음 (앱에서 "지금 보내기"는 항상 보냄)
   skipHolidays: true,
   // 위젯의 경로 카드를 누르면: 'app'(My Daily 경로 화면) | 'kakao'(카카오맵 경로)
-  widgetTap: 'app'
+  widgetTap: 'app',
+  // 앱 화면: 'html'(카드 화면, WebView) | 'list'(예전 목록 화면)
+  appView: 'html'
 }
 
 function cleanPlace (p) {
@@ -44,6 +46,7 @@ function mergeSettings (saved) {
   }
   if (typeof saved.skipHolidays === 'boolean') out.skipHolidays = saved.skipHolidays
   if (saved.widgetTap === 'kakao' || saved.widgetTap === 'app') out.widgetTap = saved.widgetTap
+  if (saved.appView === 'html' || saved.appView === 'list') out.appView = saved.appView
   return out
 }
 
@@ -2477,6 +2480,7 @@ function render (env, table, state) {
   const dirLabel = R.DIR_LABEL[state.dir]
   const pinned = s.routes[state.dir]
 
+  if (state.mode === 'settings') { renderSettings(env, table, state, s, run); table.reload(); return }
   // 위젯 날씨 카드로 열면 날씨를 맨 위에
   if (state.section === 'weather') { renderWeather(table, state); K.space(table) }
   K.header(table, '경로', '출퇴근 · 버스·지하철 실시간')
@@ -2519,6 +2523,13 @@ function render (env, table, state) {
   K.action(table, `지금 ${dirLabel} 알림 보내기`, run(async () => { state.last = await env.sendNow(state.dir) }), { sub: '알림이 잘 오는지 확인' })
   if (state.last) K.line(table, state.last.title + '\n' + state.last.body, { small: true, height: Math.min(260, 36 + state.last.body.split('\n').length * 18) })
 
+  renderSettings(env, table, state, s, run)
+  table.reload()
+}
+
+/** 설정 구획들 (목록 화면 아래쪽, 카드 화면의 "설정") */
+function renderSettings (env, table, state, s, run) {
+  if (state.mode === 'settings') K.header(table, '설정', '닫으면 카드 화면으로 돌아가요')
   K.space(table)
   K.header(table, '장소')
   for (const w of ['home', 'work']) {
@@ -2547,6 +2558,13 @@ function render (env, table, state) {
     onSelect: run(async () => { const n = env.settings(); n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'; env.saveSettings(n) })
   })
 
+  K.space(table)
+  K.header(table, '앱 화면')
+  K.kv(table, '앱을 열면', s.appView === 'list' ? '목록 화면' : '카드 화면', {
+    note: '누르면 바꾸기 · 다음에 앱을 열 때부터 적용',
+    onSelect: run(async () => { const n = env.settings(); n.appView = n.appView === 'list' ? 'html' : 'list'; env.saveSettings(n) })
+  })
+
   if (env.store.hasLegacy()) {
     K.space(table)
     K.action(table, '예전 버전 데이터 지우기', run(async () => {
@@ -2563,7 +2581,6 @@ function render (env, table, state) {
   K.kv(table, '업데이트', st.text, { tone: st.level === 'warn' ? 'caution' : st.level === 'ok' ? 'ok' : 'sub' })
   K.kv(table, '로더', (ctx.loader && ctx.loader.version) || '–', { note: ctx.usedFallback ? '받아 둔 버전으로 실행 중' : null })
   K.kv(table, '오늘 호출 수', env.usage())
-  table.reload()
 }
 
 async function load (env, table, state) {
@@ -2583,10 +2600,64 @@ async function load (env, table, state) {
   render(env, table, state)
 }
 
+/** 카드 화면(HTML)에서 쓰는 동작들 */
+function homeActions (env) {
+  const kakaoOf = state => {
+    const ends = F.endsFor(env.settings(), state.dir)
+    return kakaoRouteURL(ends.from, ends.to) || (state.result && state.result.landingURL)
+  }
+  return {
+    async load (state) {
+      const s = env.settings()
+      if (!s.places.home || !s.places.work || !Sec.has('kakao')) {
+        return { ok: false, error: !Sec.has('kakao') ? '카카오 키를 먼저 넣어 주세요 (오른쪽 위 설정)' : '집·회사 위치를 먼저 지정해 주세요 (오른쪽 위 설정)', list: [] }
+      }
+      return F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all' })
+    },
+    weather: () => env.weather ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })) : Promise.resolve({ ok: false, error: '날씨 없음' }),
+    choice: (state, i) => state.result && state.result.list[i] ? choiceMenu(env, state, state.result.list[i]) : false,
+    bus: (state, i) => busLegMenu(env, state, i),
+    pickAll: state => pickFromAll(env, state),
+    async unpin (dir) {
+      const pinned = env.settings().routes[dir]
+      if (!pinned) { await K.notice('내 경로가 없어요', '위 경로 카드를 누르거나 "전체 경로에서 고르기"로 지정하세요.'); return false }
+      if (!await K.confirm('내 경로 해제', pinned.summary, '해제', true)) return false
+      const n = env.settings(); n.routes[dir] = null; env.saveSettings(n)
+      return true
+    },
+    async kakao (state) {
+      const u = kakaoOf(state)
+      if (u) Safari.open(u)
+      else await K.notice('집·회사 위치를 먼저 지정해 주세요')
+    },
+    notify: dir => env.sendNow(dir),
+    // 설정(목록 방식)을 위에 띄우고, 닫으면 바뀐 게 있는지 돌려준다
+    async settings (dir) {
+      const before = JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+      const table = new UITable()
+      table.showSeparators = true
+      const state = { mode: 'settings', dir, result: null, last: null }
+      render(env, table, state)
+      await table.present(false)
+      return before !== JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+    }
+  }
+}
+
 async function runApp (env, dir, section) {
+  dir = dir || R.dirOf(Date.now())
+  // 카드 화면 (WebView). 없거나 실패하면 목록 화면으로
+  if (env.settings().appView !== 'list' && typeof WebView !== 'undefined') {
+    try {
+      await require('./home').runHome(env, homeActions(env), dir, section)
+      return
+    } catch (e) {
+      console.error('카드 화면 실패, 목록 화면으로: ' + Sec.safeMessage(e))
+    }
+  }
   const table = new UITable()
   table.showSeparators = true
-  const state = { section: section === 'weather' ? 'weather' : 'route', dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
+  const state = { section: section === 'weather' ? 'weather' : 'route', dir, result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
   render(env, table, state)
   const shown = table.present(false)
   const wx = env.weather
@@ -2598,6 +2669,240 @@ async function runApp (env, dir, section) {
 }
 
 module.exports = { runApp, render, savePlaceFromText }
+
+  },
+  "ui/home": function (module, exports, require) {
+// 앱 홈 화면 — HTML 카드 화면 (Scriptable WebView)
+//
+// 구성: 방향 탭 · 날씨 카드 · 경로 카드(내 경로·추천·최단) · 내 경로 관리 카드 · 설정
+// 규칙: 카드는 한 겹, 카드 안에는 노선 배지 같은 작은 표식만. 색만으로 상태를 구분하지 않는다
+// (실시간/추정/막차 글자, 화살표 + "추워요" 같은 글자). 이모지 없음, 아이콘은 SVG.
+//
+// 화면과 스크립트 사이: 누를 수 있는 곳에 data-a="동작" 을 달고,
+// evaluateJavaScript(…, true) 로 첫 누름을 기다렸다가 completion(동작) 으로 받는다.
+// 동작을 처리한 뒤에는 화면 전체를 다시 그린다(loadHTML) → 페이지마다 기다림은 한 번.
+// 키·좌표는 화면에 넣지 않는다 (정류장·역 이름, 시각만).
+//
+// 문서: https://scriptable.app/docs/reference/webview
+
+const R = require('../route')
+const W = require('../weather')
+const { formatTime } = require('../time')
+const { inkOn } = require('./widget')
+
+const hm = ms => formatTime(new Date(ms))
+
+function esc (s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+}
+
+const ICON = {
+  refresh: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+  up: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  down: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  same: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 4.5h8M2 7.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  chevron: '<svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+}
+
+const CSS = `
+:root{--bg:#F2F2F7;--card:#FFFFFF;--line:#E5E5EA;--ink:#1C1C1E;--sub:#6C6C70;--accent:#4B49C9;--ok:#1E7B34;--caution:#7A5600;--danger:#C4231A;--warm:#B24A00;--cold:#0A5BC4;--chip:#EEEEF3;--seg:#E3E3E8;--onaccent:#FFFFFF}
+@media (prefers-color-scheme:dark){:root{--bg:#000000;--card:#1C1C1E;--line:#38383A;--ink:#F2F2F7;--sub:#AEAEB2;--accent:#A5A3FF;--ok:#30D158;--caution:#FFD60A;--danger:#FF6961;--warm:#FF9F0A;--cold:#64B5FF;--chip:#2C2C2E;--seg:#1C1C1E;--onaccent:#1C1C1E}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system,system-ui,sans-serif;padding:16px 16px 40px}
+.top{display:flex;align-items:center;gap:10px;margin:4px 0 14px}
+.seg{flex:1;display:flex;background:var(--seg);border-radius:12px;padding:3px}
+.seg b{flex:1;text-align:center;padding:8px 0;border-radius:9px;font-weight:600;color:var(--sub)}
+.seg b.on{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.ib{width:40px;height:40px;border-radius:12px;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--sub)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px}
+.card[data-a]:active,.row[data-a]:active,.ib:active,.btn:active{opacity:.55}
+.h{font-size:13px;font-weight:600;color:var(--accent);margin:0 0 6px;display:flex;justify-content:space-between;align-items:center}
+.h small{font-weight:400;color:var(--sub)}
+.big{font-size:30px;font-weight:700;letter-spacing:-.5px;line-height:1.1}
+.sub{color:var(--sub);font-size:14px}
+.tiny{color:var(--sub);font-size:12px}
+.flex{display:flex;align-items:center;gap:8px}
+.sp{flex:1}
+.pill{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--chip);color:var(--ink);margin-right:4px}
+.pill.mine{background:var(--accent);color:var(--onaccent)}
+.count{text-align:right}
+.count b{display:block;font-size:22px;font-weight:700;color:var(--accent)}
+.count.hot b{color:var(--danger)}
+.legs{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.leg{display:flex;align-items:center;gap:8px;padding:5px 0}
+.badge{font-size:12px;font-weight:700;padding:2px 7px;border-radius:6px;min-width:24px;text-align:center;white-space:nowrap}
+.leg .st{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.leg .t{font-weight:600;font-variant-numeric:tabular-nums}
+.leg .k{width:38px;text-align:right;font-size:12px;font-weight:600}
+.alt{font-size:12px;color:var(--sub);margin:-2px 0 2px 40px}
+.est{color:var(--sub)}
+.ok{color:var(--ok)}.caution{color:var(--caution)}.danger{color:var(--danger)}.warm{color:var(--warm)}.cold{color:var(--cold)}.same{color:var(--sub)}
+.temp{font-size:44px;font-weight:700;letter-spacing:-1px;line-height:1}
+.wx{display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin-top:12px;font-size:14px}
+.wx span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
+.note{margin-top:10px;font-size:15px}
+.row{display:flex;align-items:center;gap:8px;padding:11px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row .v{color:var(--sub);text-align:right;max-width:55%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row svg{color:var(--sub)}
+.btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.btn{flex:1;min-width:120px;text-align:center;padding:11px 8px;border-radius:12px;background:var(--chip);font-weight:600;font-size:15px}
+.msg{padding:14px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:12px}
+.foot{font-size:12px;color:var(--sub);text-align:center;margin-top:16px;line-height:1.6}
+`
+
+// 남은 시간 표시를 1분마다 갱신 (화면을 다시 그리지 않아도)
+const PAGE_JS = `
+function tick(){var n=Date.now();document.querySelectorAll('[data-leave]').forEach(function(el){var m=Math.round((+el.dataset.leave-n)/60000);var b=el.querySelector('b');if(m>=1){b.textContent=m+'분 후';el.classList.toggle('hot',m<5)}else{b.textContent='지금';el.classList.add('hot')}})}
+tick();setInterval(tick,15000);
+`
+
+const KIND_CLASS = { 실시간: 'ok', 추정: 'caution', 막차: 'danger' }
+
+function badge (l) {
+  const st = R.lineStyle(l)
+  return `<span class="badge" style="background:${st.color};color:${inkOn(st.color)}">${esc(st.label)}</span>`
+}
+
+function legHTML (l) {
+  const kind = R.kindLabel(l)
+  const est = l.kind !== 'realtime'
+  return `<div class="leg">${badge(l)}<span class="st${est ? ' est' : ''}">${esc(l.from)}</span><span class="t${est ? ' est' : ''}">${hm(l.boardAt)}</span><span class="k ${KIND_CLASS[kind]}">${kind}</span></div>` +
+    (l.alt ? `<div class="alt">다음 ${esc(l.alt.name)} ${hm(l.alt.at)}</div>` : est && l.note ? `<div class="alt">${esc(l.note)}</div>` : '')
+}
+
+function routeCard (ch, i, nowMs) {
+  const pills = ch.labels.map(x => `<span class="pill${x === '내 경로' ? ' mine' : ''}">${esc(x)}</span>`).join('')
+  const p = ch.plan
+  if (!p) {
+    return `<div class="card" data-a="choice:${i}"><div>${pills}</div><div class="big" style="margin-top:8px">${hm(nowMs + ch.route.totalSec * 1000)} 도착</div><div class="sub">${esc(ch.route.summary)} · 카카오 예상 ${ch.route.totalMin}분</div></div>`
+  }
+  const est = p.legs.some(l => l.kind !== 'realtime')
+  const live = p.firstRealtime && p.leaveBy - nowMs >= 60000
+  const go = live ? `${hm(p.leaveBy)} 출발` : '지금 출발'
+  const right = live
+    ? `<div class="count" data-leave="${p.leaveBy}"><b>${Math.round((p.leaveBy - nowMs) / 60000)}분 후</b><span class="tiny">출발까지</span></div>`
+    : `<div class="count"><b style="color:var(--${est ? 'caution' : 'danger'})">${est ? '추정' : '지금'}</b><span class="tiny">${est ? '카카오 소요시간' : '출발'}</span></div>`
+  return `<div class="card" data-a="choice:${i}">
+<div class="flex"><div>${pills}</div></div>
+<div class="flex" style="margin-top:8px"><div class="sp"><div class="big${live ? '' : ' danger'}">${go}</div>
+<div class="sub">${hm(p.arriveAt)} 도착 · ${p.minutes}분${est ? ' · 일부 추정' : ''}</div></div>${right}</div>
+<div class="legs">${p.legs.map(legHTML).join('')}</div></div>`
+}
+
+function weatherCard (wx) {
+  if (!wx) return '<div class="msg sub">날씨 조회 중…</div>'
+  if (!wx.ok) return `<div class="msg danger">날씨 조회 불가 (${esc(wx.error)})</div>`
+  const b = wx.brief
+  const h = b.headline
+  const arrow = h.tone === 'warm' ? ICON.up : h.tone === 'cold' ? ICON.down : ICON.same
+  const um = b.umbrella
+  const umItems = um.items.length ? um.items.map(i => `${i.name} ${W.UMBRELLA[i.state].label.replace(/ (권장|주의)$/, '')}`).join(' · ') : ''
+  const rows = b.table.map(r => {
+    const diff = r.diff == null ? '' : ` <span class="${r.tone}">(${r.diff > 0 ? '+' : ''}${Math.round(r.diff)}°)</span>`
+    return `<span class="sub">${esc(r.name)}</span><span><b>${W.deg(r.cur)}</b> <span class="sub">${b.evening ? '오늘' : '어제'} ${W.deg(r.prev)}</span>${diff}</span>`
+  }).join('')
+  return `<div class="card" id="weather">
+<div class="h">날씨<small>${esc(wx.place ? wx.place + ' 기준 · ' : '')}${hm(wx.fetchedAt)} 조회${wx.stale ? ' (지난 자료)' : ''}</small></div>
+<div class="flex"><span class="temp">${W.deg(b.now.temp)}</span><div class="sp"><div style="font-weight:600">${esc(b.now.sky.word)}</div><div class="sub">체감 ${W.deg(b.now.feel)}${b.now.wind != null ? ' · 바람 ' + Math.round(b.now.wind) + 'm/s' : ''}</div></div>
+<div style="text-align:right"><div style="font-weight:600">${W.deg(b.hi)} / ${W.deg(b.lo)}</div><div class="tiny">${esc(b.dayLabel)} 최고 / 최저</div></div></div>
+<div class="note ${h.tone}" style="font-weight:600">${arrow} ${esc(h.text)}</div>
+<div class="note"><span style="font-weight:600" class="${um.level >= 2 ? 'cold' : ''}">${esc(um.label)}</span>${umItems ? ` <span class="sub">· ${esc(umItems)}</span>` : ''}${b.rain ? ` <span class="sub">· ${esc(b.rain.text)}</span>` : ''}</div>
+${b.outfit ? `<div class="note">${esc(b.outfit.lines[0])}<div class="sub">${esc(b.outfit.lines[1] || '')}</div></div>` : ''}
+<div class="wx">${rows}</div>
+<div class="tiny" style="margin-top:8px">Open-Meteo 예보 · ${b.evening ? '내일과 오늘' : '오늘과 어제'} 같은 시각 비교 · 어제 값은 관측이 아닌 모델값</div></div>`
+}
+
+function mineCard (settings, dir, state) {
+  const pinned = settings.routes[dir]
+  const label = R.DIR_LABEL[dir]
+  const rows = []
+  rows.push(`<div class="row" data-a="unpin"><span>내 경로</span><span class="sp"></span><span class="v">${pinned ? esc(pinned.summary) : '미지정'}</span>${ICON.chevron}</div>`)
+  if (pinned) {
+    pinned.legs.forEach((leg, i) => {
+      if (leg.type !== 'BUS') return
+      const extra = (leg.extraStops || []).length
+      rows.push(`<div class="row" data-a="bus:${i}"><span>버스 · ${esc(leg.from)}${extra ? ` <span class="tiny">(+${extra}곳 묶음)</span>` : ''}</span><span class="sp"></span><span class="v">${esc(leg.names.join(' · ') || '–')}</span>${ICON.chevron}</div>`)
+    })
+  }
+  return `<div class="card"><div class="h">${label} 내 경로<small>알림·위젯에 나오는 경로</small></div>${rows.join('')}
+<div class="btns"><span class="btn" data-a="pickAll">전체 경로에서 고르기</span><span class="btn" data-a="kakao">카카오맵에서 열기</span><span class="btn" data-a="notify">${label} 알림 보내기</span></div>
+${state.last ? `<div class="tiny" style="margin-top:10px;white-space:pre-line">${esc(state.last.title + '\n' + state.last.body)}</div>` : ''}</div>`
+}
+
+/**
+ * 홈 화면 HTML (순수 함수)
+ * @param {object} state { dir, section, result, loading, weather, last }
+ * @param {object} settings
+ * @param {number} nowMs
+ */
+function homeHTML (state, settings, nowMs) {
+  const res = state.result
+  const parts = []
+  parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
+<span class="ib" data-a="refresh" aria-label="새로고침">${ICON.refresh}</span><span class="ib" data-a="settings" aria-label="설정">${ICON.gear}</span></div>`)
+  const routes = []
+  routes.push(`<div class="h" style="margin:2px 4px 8px">${state.dir === 'toWork' ? '집 → 회사' : '회사 → 집'}<small>${res && res.fetchedAt && !state.loading ? hm(res.fetchedAt) + ' 조회' : ''}</small></div>`)
+  if (state.loading) routes.push('<div class="msg sub">경로 조회 중…</div>')
+  else if (res && !res.ok) routes.push(`<div class="msg danger">경로 조회 불가 (${esc(res.error)})</div>`)
+  else if (res) {
+    if (res.mineMissing) routes.push('<div class="msg caution">이번 조회에서 내 경로를 못 찾았어요 (카카오 경로 목록에 없음)</div>')
+    res.list.forEach((ch, i) => routes.push(routeCard(ch, i, res.fetchedAt || nowMs)))
+  }
+  const wx = weatherCard(state.weather)
+  if (state.section === 'weather') parts.push(wx, ...routes)
+  else parts.push(...routes, wx)
+  parts.push(mineCard(settings, state.dir, state))
+  parts.push('<div class="foot">경로 카드를 누르면 내 경로 지정·카카오맵<br>실시간: 버스·지하철 도착 정보 · 추정: 카카오 소요시간 기준</div>')
+  return `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><meta name="color-scheme" content="light dark"><style>${CSS}</style></head><body>${parts.join('\n')}<script>${PAGE_JS}</script></body></html>`
+}
+
+// 첫 누름을 기다렸다가 동작 이름을 돌려준다 (페이지마다 한 번)
+const WAIT_JS = `
+document.addEventListener('click', function (e) {
+  var el = e.target.closest('[data-a]');
+  if (!el || window.__sent) return;
+  window.__sent = true;
+  el.style.opacity = '0.5';
+  completion(el.getAttribute('data-a'));
+});
+`
+
+/**
+ * 홈 화면 실행 (Scriptable). 화면을 닫으면 끝난다.
+ * @param {object} env
+ * @param {object} act { load(state), weather(), choice(state, i), bus(state, i), pickAll(state), notify(dir), kakao(dir), unpin(dir), settings(dir) } — 모두 app.js 에서
+ */
+async function runHome (env, act, dir, section) {
+  const state = { section: section === 'weather' ? 'weather' : 'route', dir, result: null, loading: true, weather: null, last: null }
+  const wv = new WebView()
+  const draw = () => wv.loadHTML(homeHTML(state, env.settings(), Date.now()))
+  await draw()
+  let closed = false
+  const shown = wv.present(true).then(() => { closed = true; return 'close' })
+  const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String(e && e.message || e) } })
+  const loadRoute = async () => {
+    state.loading = true
+    await draw()
+    try { state.result = await act.load(state) } finally { state.loading = false }
+  }
+  await loadRoute()
+  await wx
+  for (;;) {
+    if (closed) break
+    await draw()
+    const a = await Promise.race([shown, wv.evaluateJavaScript(WAIT_JS, true).catch(() => 'close')])
+    if (a === 'close' || closed) break
+    const [name, arg] = String(a).split(':')
+    if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute() } } else if (name === 'refresh') await loadRoute()
+    else if (name === 'settings') { if (await act.settings(state.dir)) await loadRoute() } else if (name === 'choice') { if (await act.choice(state, Number(arg))) await loadRoute() } else if (name === 'bus') await act.bus(state, Number(arg))
+    else if (name === 'pickAll') { if (await act.pickAll(state)) await loadRoute() } else if (name === 'unpin') { if (await act.unpin(state.dir)) await loadRoute() } else if (name === 'kakao') await act.kakao(state)
+    else if (name === 'notify') state.last = await act.notify(state.dir)
+  }
+}
+
+module.exports = { homeHTML, runHome, esc, WAIT_JS }
 
   },
   "ui/kit": function (module, exports, require) {

@@ -340,6 +340,7 @@ function render (env, table, state) {
   const dirLabel = R.DIR_LABEL[state.dir]
   const pinned = s.routes[state.dir]
 
+  if (state.mode === 'settings') { renderSettings(env, table, state, s, run); table.reload(); return }
   // 위젯 날씨 카드로 열면 날씨를 맨 위에
   if (state.section === 'weather') { renderWeather(table, state); K.space(table) }
   K.header(table, '경로', '출퇴근 · 버스·지하철 실시간')
@@ -382,6 +383,13 @@ function render (env, table, state) {
   K.action(table, `지금 ${dirLabel} 알림 보내기`, run(async () => { state.last = await env.sendNow(state.dir) }), { sub: '알림이 잘 오는지 확인' })
   if (state.last) K.line(table, state.last.title + '\n' + state.last.body, { small: true, height: Math.min(260, 36 + state.last.body.split('\n').length * 18) })
 
+  renderSettings(env, table, state, s, run)
+  table.reload()
+}
+
+/** 설정 구획들 (목록 화면 아래쪽, 카드 화면의 "설정") */
+function renderSettings (env, table, state, s, run) {
+  if (state.mode === 'settings') K.header(table, '설정', '닫으면 카드 화면으로 돌아가요')
   K.space(table)
   K.header(table, '장소')
   for (const w of ['home', 'work']) {
@@ -410,6 +418,13 @@ function render (env, table, state) {
     onSelect: run(async () => { const n = env.settings(); n.widgetTap = n.widgetTap === 'kakao' ? 'app' : 'kakao'; env.saveSettings(n) })
   })
 
+  K.space(table)
+  K.header(table, '앱 화면')
+  K.kv(table, '앱을 열면', s.appView === 'list' ? '목록 화면' : '카드 화면', {
+    note: '누르면 바꾸기 · 다음에 앱을 열 때부터 적용',
+    onSelect: run(async () => { const n = env.settings(); n.appView = n.appView === 'list' ? 'html' : 'list'; env.saveSettings(n) })
+  })
+
   if (env.store.hasLegacy()) {
     K.space(table)
     K.action(table, '예전 버전 데이터 지우기', run(async () => {
@@ -426,7 +441,6 @@ function render (env, table, state) {
   K.kv(table, '업데이트', st.text, { tone: st.level === 'warn' ? 'caution' : st.level === 'ok' ? 'ok' : 'sub' })
   K.kv(table, '로더', (ctx.loader && ctx.loader.version) || '–', { note: ctx.usedFallback ? '받아 둔 버전으로 실행 중' : null })
   K.kv(table, '오늘 호출 수', env.usage())
-  table.reload()
 }
 
 async function load (env, table, state) {
@@ -446,10 +460,64 @@ async function load (env, table, state) {
   render(env, table, state)
 }
 
+/** 카드 화면(HTML)에서 쓰는 동작들 */
+function homeActions (env) {
+  const kakaoOf = state => {
+    const ends = F.endsFor(env.settings(), state.dir)
+    return kakaoRouteURL(ends.from, ends.to) || (state.result && state.result.landingURL)
+  }
+  return {
+    async load (state) {
+      const s = env.settings()
+      if (!s.places.home || !s.places.work || !Sec.has('kakao')) {
+        return { ok: false, error: !Sec.has('kakao') ? '카카오 키를 먼저 넣어 주세요 (오른쪽 위 설정)' : '집·회사 위치를 먼저 지정해 주세요 (오른쪽 위 설정)', list: [] }
+      }
+      return F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all' })
+    },
+    weather: () => env.weather ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })) : Promise.resolve({ ok: false, error: '날씨 없음' }),
+    choice: (state, i) => state.result && state.result.list[i] ? choiceMenu(env, state, state.result.list[i]) : false,
+    bus: (state, i) => busLegMenu(env, state, i),
+    pickAll: state => pickFromAll(env, state),
+    async unpin (dir) {
+      const pinned = env.settings().routes[dir]
+      if (!pinned) { await K.notice('내 경로가 없어요', '위 경로 카드를 누르거나 "전체 경로에서 고르기"로 지정하세요.'); return false }
+      if (!await K.confirm('내 경로 해제', pinned.summary, '해제', true)) return false
+      const n = env.settings(); n.routes[dir] = null; env.saveSettings(n)
+      return true
+    },
+    async kakao (state) {
+      const u = kakaoOf(state)
+      if (u) Safari.open(u)
+      else await K.notice('집·회사 위치를 먼저 지정해 주세요')
+    },
+    notify: dir => env.sendNow(dir),
+    // 설정(목록 방식)을 위에 띄우고, 닫으면 바뀐 게 있는지 돌려준다
+    async settings (dir) {
+      const before = JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+      const table = new UITable()
+      table.showSeparators = true
+      const state = { mode: 'settings', dir, result: null, last: null }
+      render(env, table, state)
+      await table.present(false)
+      return before !== JSON.stringify(env.settings()) + KEY_ORDER.map(n => Sec.has(n)).join()
+    }
+  }
+}
+
 async function runApp (env, dir, section) {
+  dir = dir || R.dirOf(Date.now())
+  // 카드 화면 (WebView). 없거나 실패하면 목록 화면으로
+  if (env.settings().appView !== 'list' && typeof WebView !== 'undefined') {
+    try {
+      await require('./home').runHome(env, homeActions(env), dir, section)
+      return
+    } catch (e) {
+      console.error('카드 화면 실패, 목록 화면으로: ' + Sec.safeMessage(e))
+    }
+  }
   const table = new UITable()
   table.showSeparators = true
-  const state = { section: section === 'weather' ? 'weather' : 'route', dir: dir || R.dirOf(Date.now()), result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
+  const state = { section: section === 'weather' ? 'weather' : 'route', dir, result: null, last: null, loading: false, weather: null, weatherLoading: !!env.weather }
   render(env, table, state)
   const shown = table.present(false)
   const wx = env.weather
