@@ -29,6 +29,7 @@ const ICON = {
   down: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   same: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 4.5h8M2 7.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   back: '<svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true"><path d="M10 2 2 10l8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  check: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   cal: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   chevron: '<svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 }
@@ -81,14 +82,33 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system
 .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .btn{flex:1;min-width:120px;text-align:center;padding:11px 8px;border-radius:12px;background:var(--chip);font-weight:600;font-size:15px}
 .msg{padding:14px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:12px}
-.dim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:9}
-.sheet{width:100%;max-height:82vh;overflow:auto;background:var(--card);border-radius:20px 20px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom))}
-.sheet .tt{font-weight:700;font-size:17px;text-align:center}
-.sheet .mm{color:var(--sub);font-size:14px;text-align:center;white-space:pre-line;margin:6px 0 12px}
-.sheet .op{padding:14px 12px;border-radius:12px;background:var(--chip);margin-top:8px;font-size:16px;text-align:center}
-.sheet .op.red{color:var(--danger);font-weight:600}
-.sheet .op.cx{background:transparent;color:var(--accent);font-weight:600}
-.sheet input{width:100%;font-size:17px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.dim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:9;animation:fade .18s ease-out}
+.sheet{width:100%;max-height:84vh;overflow:auto;background:var(--card);border-radius:22px 22px 0 0;padding:10px 16px calc(16px + env(safe-area-inset-bottom));animation:up .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes up{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}
+@keyframes fade{from{background:rgba(0,0,0,0)}}
+.sheet .grab{width:38px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 14px}
+.sheet .tt{font-weight:700;font-size:19px;letter-spacing:-.3px;padding:0 4px}
+.sheet .mm{color:var(--sub);font-size:14px;white-space:pre-line;margin:6px 4px 0;line-height:1.45}
+.sheet .mm.box{background:var(--chip);color:var(--ink);border-radius:14px;padding:12px 14px;margin:12px 0 0;font-size:14px}
+.sheet .ops{background:var(--chip);border-radius:16px;overflow:hidden;margin-top:14px}
+.sheet .op{display:flex;align-items:center;gap:12px;padding:13px 14px;font-size:16px}
+.sheet .op+.op{border-top:1px solid var(--line)}
+.sheet .op:active,.sheet .op.busy{background:var(--line);opacity:1}
+.sheet .op .ot{flex:1;min-width:0}
+.sheet .op .ot b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .op .ot span{display:block;font-size:12.5px;color:var(--sub);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .op svg{color:var(--sub);flex:none}
+.sheet .op .no{flex:none;width:26px;height:26px;border-radius:8px;background:var(--card);color:var(--accent);font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.sheet .op .ck{flex:none;width:26px;height:26px;border-radius:50%;border:2px solid var(--line);color:transparent;display:flex;align-items:center;justify-content:center}
+.sheet .op .ck.on{background:var(--accent);border-color:var(--accent);color:var(--onaccent)}
+.sheet .op .ck svg{color:inherit}
+.sheet .op.red b,.sheet .op.red .no{color:var(--danger)}
+.sheet .btn1{display:block;text-align:center;padding:14px;border-radius:14px;font-size:17px;font-weight:600;margin-top:10px}
+.sheet .ok1{background:var(--accent);color:var(--onaccent)}
+.sheet .cx{background:var(--chip);color:var(--accent)}
+.sheet .btn1:active{opacity:.6}
+.sheet input{width:100%;font-size:17px;padding:13px 14px;border-radius:14px;border:1px solid var(--line);background:var(--chip);color:var(--ink);margin-top:14px;outline:none}
+.sheet input:focus{border-color:var(--accent)}
 .today{display:flex;align-items:center;gap:8px;padding:10px 14px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin:-4px 0 14px}
 .today b{font-weight:600}
 .today svg{color:var(--sub)}
@@ -214,16 +234,44 @@ function rowHTML ({ a, label, value, tone, note, chevron = !!a }) {
 }
 
 /** 화면 안 시트 (iOS 알림창 대신. 웹 화면 위에 다른 화면을 띄우지 않으려고) */
+/** 선택지 글자 → [굵은 줄, 작은 설명]: "야근 (퇴근 시각 입력)" / "오늘 13:00 치과 · 경로 있음" */
+function optionParts (o) {
+  const s = String(o).trim()
+  const m = /^(.+?)\s*\(([^()]+)\)$/.exec(s)
+  if (m) return [m[1], m[2]]
+  const i = s.indexOf(' · ')
+  if (i > 0) return [s.slice(0, i), s.slice(i + 3)]
+  const j = s.indexOf('  ')
+  if (j > 0) return [s.slice(0, j), s.slice(j).trim()]
+  return [s, '']
+}
+
+const RED_WORDS = /지우기|해제|삭제|모두 지우기/
+
+/** 화면 안 시트 (iOS 알림창 대신. 웹 화면 위에 다른 화면을 띄우지 않으려고) */
 function sheetHTML (sh) {
   if (!sh) return ''
-  const head = `<div class="tt">${esc(sh.title)}</div>${sh.message ? `<div class="mm">${esc(sh.message)}</div>` : ''}`
+  // 긴 안내(통계 등 여러 줄)는 상자에
+  const long = sh.message && String(sh.message).split('\n').length > 3
+  const head = `<div class="grab"></div><div class="tt">${esc(sh.title)}</div>${sh.message ? `<div class="mm${long ? ' box' : ''}">${esc(sh.message)}</div>` : ''}`
   let body = ''
   if (sh.kind === 'ask' || sh.kind === 'secret') {
-    body = `<input id="sheetin" ${sh.kind === 'secret' ? 'type="password" ' : ''}value="${esc(sh.current || '')}" placeholder="${esc(sh.placeholder || '')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="op" data-a="sheetok">${esc(sh.okLabel || '저장')}</div>`
+    body = `<input id="sheetin" ${sh.kind === 'secret' ? 'type="password" ' : ''}value="${esc(sh.current || '')}" placeholder="${esc(sh.placeholder || '')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="btn1 ok1" data-a="sheetok">${esc(sh.okLabel || '저장')}</div>`
+  } else if (sh.options.length === 1 && !sh.destructive) {
+    // 확인 하나뿐(안내): 큰 버튼
+    body = `<div class="btn1 ok1" data-a="sheet:0">${esc(sh.options[0])}</div>`
   } else {
-    body = sh.options.map((o, i) => `<div class="op${sh.destructive && i === 0 ? ' red' : ''}" data-a="sheet:${i}">${esc(o)}</div>`).join('')
+    const ops = sh.options.map((o, i) => {
+      // 여러 개 고르는 목록("● 고름 / ○ 안 고름")은 동그라미 체크, 나머지는 번호
+      const mk = /^([●○])\s*/.exec(String(o))
+      const [main, note] = optionParts(mk ? String(o).slice(mk[0].length) : o)
+      const red = (sh.destructive && i === 0) || RED_WORDS.test(main)
+      const lead = mk ? `<span class="ck${mk[1] === '●' ? ' on' : ''}" aria-label="${mk[1] === '●' ? '고름' : '안 고름'}">${ICON.check}</span>` : `<span class="no">${i + 1}</span>`
+      return `<div class="op${red ? ' red' : ''}" data-a="sheet:${i}">${lead}<span class="ot"><b>${esc(main)}</b>${note ? `<span>${esc(note)}</span>` : ''}</span>${mk ? '' : ICON.chevron}</div>`
+    }).join('')
+    body = `<div class="ops">${ops}</div>`
   }
-  const cancel = sh.noCancel ? '' : '<div class="op cx" data-a="sheet:-1">취소</div>'
+  const cancel = sh.noCancel ? '' : '<div class="btn1 cx" data-a="sheet:-1">취소</div>'
   return `<div class="dim" data-a="sheet:-1"><div class="sheet" data-a="noop">${head}${body}${cancel}</div></div>`
 }
 
@@ -296,7 +344,7 @@ function homeBody (state, settings, nowMs) {
   const wx = weatherCard(state.weather)
   // 다음 일정: 출발이 3시간 안이면 맨 위, 아니면 경로 아래
   const trip = tripCard(state.trip, nowMs)
-  const soon = state.trip && state.trip.departAt && state.trip.departAt - nowMs <= 3 * 3600000
+  const soon = state.trip && (state.section === 'trip' || (state.trip.departAt && state.trip.departAt - nowMs <= 3 * 3600000))
   if (soon) parts.push(trip)
   if (state.section === 'weather') parts.push(wx, ...routes)
   else parts.push(...routes, wx)
@@ -332,7 +380,7 @@ const pause = ms => new Promise(resolve => typeof Timer !== 'undefined' ? Timer.
  * @param {object} act app.js homeActions
  */
 async function runHome (env, act, dir, section) {
-  const state = { section: section === 'weather' ? 'weather' : 'route', dir, result: null, loading: true, weather: null, last: null }
+  const state = { section: section === 'weather' || section === 'trip' ? section : 'route', dir, result: null, loading: true, weather: null, last: null }
   const wv = new WebView()
   let ver = 0
   await wv.loadHTML(homeHTML(state, env.settings(), Date.now(), ver))

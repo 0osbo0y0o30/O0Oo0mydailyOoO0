@@ -33,6 +33,7 @@ const D = require('./workday')
 const Sec = require('./secrets')
 const C = require('./commute')
 const A = require('./agenda')
+const Tr = require('./trip')
 
 // 단축어 실행은 시간·메모리 제한이 있으므로 요청마다 짧게 (카카오 1번 + 실시간 동시 → 약 15초 안)
 const SHORTCUT_TIMEOUT_S = 7
@@ -61,47 +62,19 @@ async function weatherLine (store, settings, dir, timeoutS) {
 
 /** 경로 조회 → 알림. 방향마다 같은 identifier 라 새 알림이 이전 알림을 바꿔 쓴다 */
 /**
- * 미리 알림(시각 있는 미완료)·캘린더 일정(종일 제외)을 30분 전 ~ 7일 뒤까지 읽는다.
- * 처음 읽을 때 iOS 가 접근 허용을 묻는다. 한쪽이 안 되면 그쪽 오류만 남기고 나머지는 쓴다.
- * @returns {Promise<{ items, errors:{rem?, cal?} }>}
+ * 위젯: 등록 일정이 있으면 미리 알림·캘린더를 읽어 보고(결과 ok/오류만 apis.json → 설정에 표시)
+ * 4시간 안의 다음 일정 출발 계획을 만든다 (그때만 카카오 1번). 실패해도 위젯에는 영향 없음
  */
-async function readAgenda (timeoutS = 8) {
-  const now = Date.now()
-  const from = new Date(now - 30 * 60000)
-  const to = new Date(now + 7 * 86400000)
-  const out = { items: [], errors: {} }
-  const one = async (name, fn, map) => {
-    try {
-      const list = await F.withTimeout(fn(), timeoutS, '시간 초과')
-      out.items.push(...(list || []).map(map).filter(Boolean))
-    } catch (e) { out.errors[name] = Sec.safeMessage(e) }
-  }
-  await Promise.all([
-    one('rem', () => Reminder.incompleteDueBetween(from, to), A.fromReminder),
-    one('cal', () => CalendarEvent.between(from, to), A.fromEvent)
-  ])
-  out.items = A.candidates(out.items, now)
-  return out
-}
-
-/** 경로 등록한 일정 불러오기 (정리해서) */
-function loadPlans (store) {
-  return A.cleanPlans(store.loadPlans ? store.loadPlans() : null, Date.now())
-}
-
-/**
- * 위젯 안에서도 미리 알림·캘린더를 읽을 수 있는지 확인 (등록한 일정이 있을 때만, 결과는 apis.json 에 ok/오류만).
- * 다음 단계(위젯 일정 표시)를 위해 아이폰에서 확인하려는 것. 실패해도 위젯에는 영향 없음
- */
-async function probeAgendaInWidget (store) {
+async function widgetTrip (store, settings) {
   try {
-    if (!Object.keys(loadPlans(store).items).length) return
-    const r = await readAgenda(3)
+    if (!Object.keys(Tr.loadPlans(store).items).length) return null
+    const ag = await Tr.readAgenda(3)
     const apis = store.loadApis() || {}
-    const errs = Object.values(r.errors)
+    const errs = Object.values(ag.errors)
     apis.agendaWidget = { ok: errs.length < 2, error: errs.join(' / ') || null, at: Date.now() }
     store.saveApis(apis)
-  } catch (e) { /* 확인 실패는 조용히 */ }
+    return await Tr.nextTrip({ store, settings, agenda: ag, withinMin: 240, timeoutS: 5 })
+  } catch (e) { return null }
 }
 
 /** 출퇴근 기록 불러오기 (정리해서) */
@@ -197,10 +170,22 @@ async function widgetView (store, fixedDir, family) {
   // 카카오맵 앱 길찾기 주소 (공식 URL Scheme). 웹 주소(landingURL)는 위젯에서 열리지 않을 때가 있어 앱 주소를 우선
   const ends = F.endsFor(settings, dir)
   v.kakaoURL = kakaoRouteURL(ends.from, ends.to)
+  // 등록한 일정: 권장 출발 90분 전부터는 일정 경로를 보여 준다 (출퇴근 시간대에는 출퇴근 우선)
+  const trip = await widgetTrip(store, settings)
+  v.tripSoon = !!(trip && trip.departAt && trip.departAt - Date.now() <= 180 * 60000 && Date.now() < trip.at)
   // 날씨는 큰 위젯(세로로 긴 위젯 포함)에만
   const weather = family === 'large' || /^extraLarge/.test(family || '')
     ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)
     : Promise.resolve(null)
+  if (trip && A.widgetShowsTrip(trip, Date.now(), sit ? sit.plan : null, seoulMinutesOfDay(new Date()))) {
+    v.trip = trip
+    v.fetchedAt = trip.fetchedAt
+    if (trip.kakaoURL) v.kakaoURL = trip.kakaoURL
+    v.weather = await weather
+    return v
+  }
+  // 큰 위젯: 3시간 안의 일정은 한 줄로
+  if (v.tripSoon && !trip.error) v.tripNote = `다음 일정 ${trip.title} · ${D.hhmm(seoulMinutesOfDay(new Date(trip.departAt)))} 출발 (추정)`
   if (!settings.routes[dir]) {
     v.message = '앱에서 ' + R.DIR_LABEL[dir] + ' 내 경로를 지정해 주세요'
     v.weather = await weather
@@ -253,9 +238,10 @@ async function run (ctx) {
       const v = await widgetView(store, input.dir, config.widgetFamily)
       dir = v.dir
       // 위젯의 새로고침 아이콘(setAction id 'refresh')으로 다시 그려졌는지 → 아래 줄에 "새로 고침함"
-      await probeAgendaInWidget(store)
       v.manual = !!(args.widgetAction && args.widgetAction.id === 'refresh')
       v.refreshMin = v.plan ? D.refreshMinutes(seoulMinutesOfDay(new Date()), v.plan) : 60
+      // 3시간 안에 출발할 일정이 있으면 10분마다 (실제 시각은 iOS 가 정함)
+      if (v.tripSoon) v.refreshMin = Math.min(v.refreshMin, 10)
       Script.setWidget(buildWidget(v, config.widgetFamily))
     } catch (e) {
       Script.setWidget(buildWidget({ dir, message: '화면을 그리지 못했어요. 눌러서 앱에서 열어 주세요', mine: null, fetchedAt: Date.now() }, config.widgetFamily))
@@ -288,9 +274,10 @@ async function run (ctx) {
         return sit
       },
       log: () => loadLog(store),
-      agenda: () => readAgenda(),
-      plans: () => loadPlans(store),
+      agenda: () => Tr.readAgenda(),
+      plans: () => Tr.loadPlans(store),
       savePlans: p => store.savePlans(p),
+      removeAlerts: key => Tr.removeAlerts(key),
       agendaWidget: () => (store.loadApis() || {}).agendaWidget || null,
       saveLog: l => store.saveCommute(l),
       clearLog: () => store.removeCommute(),

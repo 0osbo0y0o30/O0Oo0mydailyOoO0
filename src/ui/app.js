@@ -146,7 +146,7 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
   const where = stops.map(s => s.name + (s.no ? ` (${s.no})` : '')).join(', ')
   for (;;) {
     const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}${manual(n) ? ' · 직접 입력 (누르면 지우기)' : stopNames.length && !stopNames.includes(n) ? ' · 이 번호 도착정보 없음' : ''}`), '+ 목록에 없는 버스 직접 입력']
-    const msg = `${from} 에서 탈 버스를 모두 고르세요. ● 누르면 빼고 ○ 누르면 넣어요. 다 고르면 맨 위 "완료".\n고른 버스 중 먼저 도착하는 차로 계산해요.` +
+    const msg = `${from} 에서 탈 버스를 모두 고르세요. 누를 때마다 넣고 빼요. 다 고르면 맨 위 "완료".\n고른 버스 중 먼저 도착하는 차로 계산해요.` +
       (stop ? `\n조회 정류장: ${where}\n타는 버스가 목록에 없으면 정류장 번호가 다를 수 있어요 → "정류장 바꾸기"나 "같은 정류장 묶기"` : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
     const i = await U(env).choose('탈 버스 고르기', opts, msg)
     if (i < 0) return null
@@ -750,7 +750,10 @@ async function editPlan (env, key) {
   } else {
     if (!await ui.confirm('경로 등록 해제', `${p.title}\n미리 알림·캘린더 일정은 그대로 남아요`, '해제', true)) return false
     delete plans.items[key]
+    if (env.removeAlerts) await env.removeAlerts(key)
   }
+  // 목적지·출발지·여유가 바뀌면 출발 시각이 달라지므로 알림을 새로
+  if (plans.items[key]) delete plans.items[key].sent
   env.savePlans(plans)
   return true
 }
@@ -785,38 +788,11 @@ async function agendaMenu (env) {
   return true
 }
 
-/**
- * 다음 등록 일정의 출발 계획 (홈 카드). 24시간 안이면 카카오 추천 경로로 소요시간(지금 조회 기준) → 권장 출발.
- * 경로 응답은 이번 실행의 화면에만 쓰고 저장하지 않는다.
- */
+/** 다음 등록 일정의 출발 계획 (홈 카드, 24시간 안이면 경로 계산·출발 알림 예약) */
 async function nextTrip (env) {
   if (!env.plans) return null
-  const plans = env.plans()
-  if (!Object.keys(plans.items).length) return null
   const ag = env.agenda ? await env.agenda().catch(() => null) : null
-  if (ag && A.sync(plans, ag.items, ['rem', 'cal'].filter(k => !ag.errors[k]))) env.savePlans(plans)
-  const now = Date.now()
-  const p = A.next(plans, now)
-  if (!p) return null
-  const s = env.settings()
-  const out = { key: p.key, title: p.title, when: A.whenText(p.at, now), at: p.at, dest: p.dest.name, margin: p.margin, fetchedAt: now }
-  if (!A.routeDue(p.at, now)) { out.later = true; return out }
-  if (!Sec.has('kakao')) { out.error = '카카오 키를 먼저 넣어 주세요'; return out }
-  const plan = await F.planFor({ store: env.store, settings: s, dateKey: seoulDateKey(new Date(p.at)) }).catch(() => null)
-  const wantHere = p.origin === 'here' || (p.origin === 'auto' && p.at - now <= 120 * 60000)
-  const here = wantHere ? await F.currentLocation().catch(() => null) : null
-  const o = A.resolveOrigin(p, now, plan, !!here)
-  const round = v => Math.round(v * 1e4) / 1e4
-  const from = o === 'here' ? { lat: round(here.lat), lon: round(here.lon), name: '지금 위치' } : s.places[o] ? { ...s.places[o], name: PLACE_LABEL[o] } : null
-  out.from = A.ORIGIN_LABEL[o] + (p.origin === 'auto' ? ' (자동)' : '')
-  if (!from) { out.error = `${PLACE_LABEL[o]} 위치를 먼저 지정해 주세요`; return out }
-  const r = await F.tripRoute({ store: env.store, from, to: p.dest })
-  if (!r.ok) { out.error = r.error; return out }
-  out.totalMin = r.route.totalMin
-  out.departAt = A.departAt(p.at, r.route.totalMin, p.margin)
-  out.legs = R.timeline(r.route, [], Math.max(out.departAt, now)).legs
-  out.kakaoURL = kakaoRouteURL(from, p.dest) || r.landingURL
-  return out
+  return require('../trip').nextTrip({ store: env.store, settings: env.settings(), agenda: ag })
 }
 
 /** 근무시간·점심시간 바꾸기 ('hours' | 'lunch') */

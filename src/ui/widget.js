@@ -165,6 +165,60 @@ function hero (w, v, size) {
   return [`${hm(p.arriveAt)} 도착${est ? ' · 일부 추정' : ''}`, 'sub']
 }
 
+/**
+ * 일정 경로 큰 글자 줄: "13:08 출발" + 출발까지 타이머 (출발 시각이 지났으면 "지금 출발").
+ * 출발 시각은 카카오 소요시간(조회 시점 기준) 추정 → 둘째 줄에 "추정"
+ */
+function tripHero (w, t, size) {
+  const row = w.addStack()
+  row.centerAlignContent()
+  const left = t.departAt - Date.now()
+  const late = left < 60000
+  text(row, late ? '지금 출발' : `${hm(t.departAt)} 출발`, size, 'bold', late ? 'danger' : 'ink')
+  if (!late) {
+    row.addSpacer()
+    const right = row.addStack()
+    right.layoutVertically()
+    const lab = right.addStack()
+    lab.addSpacer()
+    text(lab, '출발까지', 10, null, 'sub')
+    const d = right.addDate(new Date(t.departAt))
+    d.applyTimerStyle()
+    d.rightAlignText()
+    d.font = Font.semiboldSystemFont(size >= 26 ? 20 : 15)
+    d.textColor = color(left < 15 * 60000 ? 'danger' : 'accent')
+    d.lineLimit = 1
+  }
+  return [`${hm(t.at)} ${t.dest} · ${t.totalMin}분 · 추정`, late ? 'danger' : 'caution']
+}
+
+/** 일정 경로 카드 내용 */
+function tripBody (c, t, family) {
+  const medium = family === 'medium'
+  const tall = /^extraLarge/.test(family || '')
+  const head = c.addStack()
+  head.centerAlignContent()
+  symbol(head, 'calendar', 12, 'accent')
+  head.addSpacer(4)
+  text(head, `일정 · ${t.title}`, 13, 'semibold', 'accent')
+  head.addSpacer()
+  c.addSpacer(medium ? 2 : 4)
+  if (t.error) {
+    text(c, `${hm(t.at)} ${t.title}`, 15, 'semibold', 'ink')
+    text(c, `경로 조회 불가 (${t.error})`, 12, null, 'danger', 2)
+    return
+  }
+  const line2 = tripHero(c, t, medium ? 24 : 30)
+  text(c, line2[0], medium ? 12 : 14, 'semibold', line2[1])
+  c.addSpacer(medium ? 4 : 8)
+  const legs = (t.legs || []).slice(0, tall ? 8 : medium ? 2 : 4)
+  legs.forEach((l, i) => { legRow(c, l, false); if (i < legs.length - 1) c.addSpacer(medium ? 1 : 5) })
+  if (!medium) {
+    c.addSpacer(4)
+    text(c, `${t.from}에서 · 여유 ${t.margin}분 · 카카오 예상`, 11, null, 'sub')
+  }
+}
+
 /** 날씨 2줄: '3° 맑음 · 오늘 8° / -2°' / '어제보다 4°C 추워요 …… 우산 필요 없음' */
 function weatherRows (w, wx, extra) {
   if (!wx || !wx.ok) {
@@ -353,6 +407,7 @@ function routeBody (c, v, family) {
   head.addSpacer()
   // 지금 위치에서 내 경로를 못 찾아 출발지 기준으로 계산한 경우 (큰 위젯만, 한 줄)
   if (v.hereNote && !medium) text(c, `지금 위치에선 내 경로 없음 · ${v.dir === 'toWork' ? '집' : '회사'} 기준`, 11, null, 'caution')
+  else if (v.tripNote && !medium) text(c, v.tripNote, 11, null, 'caution')
   c.addSpacer(medium ? 2 : 4)
   if (v.message || !p) {
     text(c, v.message || '앱에서 내 경로를 지정해 주세요', 15, 'semibold', 'ink', 3)
@@ -393,10 +448,25 @@ function buildWidget (v, family) {
 
   if (small) {
     // 작은 위젯: 카드 없이, 위젯 전체가 경로 화면(또는 카카오맵)으로
-    w.url = routeURL
-    text(w, R.headLabel(v.dir, v.fromHere), 12, 'semibold', 'accent')
+    w.url = v.trip ? (v.tap === 'kakao' && v.trip.kakaoURL ? v.trip.kakaoURL : appURL('trip')) : routeURL
+    text(w, v.trip ? `일정 · ${v.trip.title}` : R.headLabel(v.dir, v.fromHere), 12, 'semibold', 'accent')
     w.addSpacer(2)
-    if (v.message || !v.mine) {
+    if (v.trip) {
+      if (v.trip.error) text(w, `경로 조회 불가 (${v.trip.error})`, 13, 'semibold', 'danger', 3)
+      else {
+        const line2 = tripHero(w, v.trip, 22)
+        text(w, `${hm(v.trip.at)} · ${v.trip.totalMin}분 · 추정`, 12, 'semibold', line2[1])
+        const l = (v.trip.legs || [])[0]
+        if (l) {
+          w.addSpacer(4)
+          const row = w.addStack()
+          row.centerAlignContent()
+          badge(row, l, 10)
+          row.addSpacer(4)
+          text(row, l.from, 11, null, 'sub')
+        }
+      }
+    } else if (v.message || !v.mine) {
       text(w, v.message || '앱에서 내 경로를 지정해 주세요', 13, 'semibold', 'ink', 4)
     } else {
       const line2 = hero(w, v, 22)
@@ -422,7 +492,8 @@ function buildWidget (v, family) {
       weatherRows(card(w, appURL('weather'), 10), v.weather, !tall)
       w.addSpacer(8)
     }
-    routeBody(card(w, routeURL, medium ? 7 : 10), v, family)
+    if (v.trip) tripBody(card(w, v.tap === 'kakao' && v.trip.kakaoURL ? v.trip.kakaoURL : appURL('trip'), medium ? 7 : 10), v.trip, family)
+    else routeBody(card(w, routeURL, medium ? 7 : 10), v, family)
     if (tall && v.weather && v.weather.ok) {
       w.addSpacer(8)
       weatherDetail(card(w, appURL('weather'), 10), v.weather, true)
@@ -430,7 +501,7 @@ function buildWidget (v, family) {
     w.addSpacer()
     const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
     // 오늘 근무 상태가 있으면 앞에 ("야근 · 21:00 퇴근 · 교통 20:10 조회")
-    footer(w, `${v.dayLabel ? v.dayLabel + ' · ' : ''}교통 ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual, medium ? 22 : 26)
+    footer(w, `${v.dayLabel ? v.dayLabel + ' · ' : ''}${v.trip ? '일정 경로' : '교통'} ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual, medium ? 22 : 26)
   }
   // 출퇴근 시간대에는 10분, 그 밖에는 드물게 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + (v.refreshMin || 10) * 60000)

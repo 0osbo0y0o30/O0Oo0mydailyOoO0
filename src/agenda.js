@@ -7,6 +7,7 @@
 // 저장(plans.json, 이 아이폰에만): 일정 ID, 제목·시각(다시 읽지 못할 때 쓰려고), 목적지 이름·좌표, 출발지 방식, 여유시간.
 
 const T = require('./time')
+const D = require('./workday')
 
 const ORIGIN = ['auto', 'home', 'work', 'here']
 const ORIGIN_LABEL = { auto: '자동', home: '집', work: '회사', here: '지금 위치' }
@@ -15,6 +16,8 @@ const HERE_WITHIN_MIN = 120 // 일정이 2시간 안이면 자동 출발지 = �
 const ROUTE_WITHIN_H = 24 // 24시간 안의 일정만 경로를 미리 계산 (호출 절약)
 const KEEP_AFTER_MS = 86400000 // 지난 일정은 하루 뒤 지움
 const LIST_DAYS = 7
+const WIDGET_BEFORE_MIN = 90 // 권장 출발 90분 전부터 위젯에 일정 경로
+const ALERT_KINDS = [15, 0] // 출발 15분 전, 출발 시각
 const WD = ['일', '월', '화', '수', '목', '금', '토']
 
 const firstLine = s => String(s || '').split(/\r?\n/).map(x => x.trim()).find(Boolean) || ''
@@ -61,6 +64,17 @@ function cleanPlans (raw, nowMs) {
       origin: ORIGIN.includes(p.origin) ? p.origin : 'auto',
       margin: Number.isFinite(p.margin) && p.margin >= 0 && p.margin <= 120 ? Math.round(p.margin) : DEFAULT_MARGIN
     }
+    // 알림 예약 상태 (예약 시각·울림 표시), 미리 알림·캘린더에서 찾을 수 없음 표시
+    const keep = o => {
+      const r = {}
+      for (const k of ALERT_KINDS) if (o && o[k] != null) r[k] = o[k]
+      return Object.keys(r).length ? r : null
+    }
+    const alerts = keep(p.alerts)
+    const sent = keep(p.sent)
+    if (alerts) out.items[key].alerts = alerts
+    if (sent) out.items[key].sent = sent
+    if (p.gone === true) out.items[key].gone = true
   }
   return out
 }
@@ -84,7 +98,8 @@ function sync (plans, items, okSrc = ['rem', 'cal']) {
     if (!okSrc.includes(p.key.slice(0, 3))) continue // 그쪽을 못 읽었으면 그대로 둔다
     const x = byKey.get(p.key)
     if (x) {
-      if (x.at !== p.at || x.title !== p.title) { p.at = x.at; p.title = x.title; changed = true }
+      if (x.at !== p.at) { p.at = x.at; delete p.sent; changed = true } // 시각이 바뀌면 알림도 새로
+      if (x.title !== p.title) { p.title = x.title; changed = true }
       if (p.gone) { delete p.gone; changed = true }
     } else if (!p.gone) { p.gone = true; changed = true }
   }
@@ -128,6 +143,54 @@ function routeDue (at, nowMs) {
   return at - nowMs <= ROUTE_WITHIN_H * 3600000
 }
 
+// ── 위젯·알림 ──
+
+
+/**
+ * 위젯에 일정 경로를 보여 줄지: 권장 출발 90분 전 ~ 일정 시각, 단 출퇴근 시간대에는 출퇴근 경로 우선
+ * @param {object} trip { departAt, at }
+ * @param {object|null} plan 오늘 dayPlan
+ */
+function widgetShowsTrip (trip, nowMs, plan, nowMin) {
+  if (!trip || !trip.departAt || nowMs >= trip.at) return false
+  if (trip.departAt - nowMs > WIDGET_BEFORE_MIN * 60000) return false
+  if (plan && plan.commute && (D.inWindow(nowMin, plan, 'toWork', 0, 0) || D.inWindow(nowMin, plan, 'toHome', 0, 0))) return false
+  return true
+}
+
+/** 알림 식별자 (같은 일정·같은 종류면 같은 값 → 다시 예약하면 바뀐 시각으로 덮어씀) */
+const alertId = (key, kind) => `mydaily.trip.${key}.${kind}`
+
+/**
+ * 예약할 알림 정하기 (중복 방지). p.alerts = { 15: 예약 시각, 0: 예약 시각 }, p.sent = { 15: true }.
+ * - 예약해 둔 시각이 지났으면 이미 울린 것으로 보고 다시 예약하지 않음
+ * - 울릴 시각이 30초 안이거나 지났으면 예약하지 않음 (뒤늦게 울리지 않게)
+ * - 그 밖에는 새로 계산한 시각으로 예약(덮어쓰기)
+ * p 를 바꾼다.
+ * @returns {{ schedule:[{kind, at}], changed:boolean }}
+ */
+function alertsToSchedule (p, departAt, nowMs) {
+  const out = { schedule: [], changed: false }
+  p.alerts = p.alerts || {}
+  for (const kind of ALERT_KINDS) {
+    if (p.sent && p.sent[kind]) continue
+    const prev = p.alerts[kind]
+    if (prev && prev <= nowMs) { p.sent = { ...(p.sent || {}), [kind]: true }; delete p.alerts[kind]; out.changed = true; continue }
+    const at = departAt - kind * 60000
+    if (at <= nowMs + 30000) continue
+    out.schedule.push({ kind, at })
+    if (prev !== at) { p.alerts[kind] = at; out.changed = true }
+  }
+  return out
+}
+
+/** 알림 문구 */
+function alertText (trip, kind) {
+  const title = (kind ? `${kind}분 후 출발 · ` : '지금 출발 · ') + trip.title
+  const body = `${T.hm(T.seoulMinutesOfDay(new Date(trip.departAt)))} 출발 → ${T.hm(T.seoulMinutesOfDay(new Date(trip.at)))} ${trip.dest}\n${trip.from}에서 ${trip.totalMin}분 · 여유 ${trip.margin}분 · 카카오 예상(${T.hm(T.seoulMinutesOfDay(new Date(trip.fetchedAt)))} 조회 기준)`
+  return { title, body }
+}
+
 /** "오늘 14:00" / "내일 09:30" / "12/19(금) 14:00" */
 function whenText (at, nowMs) {
   const k = T.seoulDateKey(new Date(at))
@@ -161,5 +224,11 @@ module.exports = {
   departAt,
   routeDue,
   whenText,
+  WIDGET_BEFORE_MIN,
+  ALERT_KINDS,
+  widgetShowsTrip,
+  alertId,
+  alertsToSchedule,
+  alertText,
   itemLabel
 }

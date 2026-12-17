@@ -1,4 +1,4 @@
-// My Daily 0.12.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.13.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
   "agenda": function (module, exports, require) {
@@ -11,6 +11,7 @@ const __defs = {
 // 저장(plans.json, 이 아이폰에만): 일정 ID, 제목·시각(다시 읽지 못할 때 쓰려고), 목적지 이름·좌표, 출발지 방식, 여유시간.
 
 const T = require('./time')
+const D = require('./workday')
 
 const ORIGIN = ['auto', 'home', 'work', 'here']
 const ORIGIN_LABEL = { auto: '자동', home: '집', work: '회사', here: '지금 위치' }
@@ -19,6 +20,8 @@ const HERE_WITHIN_MIN = 120 // 일정이 2시간 안이면 자동 출발지 = �
 const ROUTE_WITHIN_H = 24 // 24시간 안의 일정만 경로를 미리 계산 (호출 절약)
 const KEEP_AFTER_MS = 86400000 // 지난 일정은 하루 뒤 지움
 const LIST_DAYS = 7
+const WIDGET_BEFORE_MIN = 90 // 권장 출발 90분 전부터 위젯에 일정 경로
+const ALERT_KINDS = [15, 0] // 출발 15분 전, 출발 시각
 const WD = ['일', '월', '화', '수', '목', '금', '토']
 
 const firstLine = s => String(s || '').split(/\r?\n/).map(x => x.trim()).find(Boolean) || ''
@@ -65,6 +68,17 @@ function cleanPlans (raw, nowMs) {
       origin: ORIGIN.includes(p.origin) ? p.origin : 'auto',
       margin: Number.isFinite(p.margin) && p.margin >= 0 && p.margin <= 120 ? Math.round(p.margin) : DEFAULT_MARGIN
     }
+    // 알림 예약 상태 (예약 시각·울림 표시), 미리 알림·캘린더에서 찾을 수 없음 표시
+    const keep = o => {
+      const r = {}
+      for (const k of ALERT_KINDS) if (o && o[k] != null) r[k] = o[k]
+      return Object.keys(r).length ? r : null
+    }
+    const alerts = keep(p.alerts)
+    const sent = keep(p.sent)
+    if (alerts) out.items[key].alerts = alerts
+    if (sent) out.items[key].sent = sent
+    if (p.gone === true) out.items[key].gone = true
   }
   return out
 }
@@ -88,7 +102,8 @@ function sync (plans, items, okSrc = ['rem', 'cal']) {
     if (!okSrc.includes(p.key.slice(0, 3))) continue // 그쪽을 못 읽었으면 그대로 둔다
     const x = byKey.get(p.key)
     if (x) {
-      if (x.at !== p.at || x.title !== p.title) { p.at = x.at; p.title = x.title; changed = true }
+      if (x.at !== p.at) { p.at = x.at; delete p.sent; changed = true } // 시각이 바뀌면 알림도 새로
+      if (x.title !== p.title) { p.title = x.title; changed = true }
       if (p.gone) { delete p.gone; changed = true }
     } else if (!p.gone) { p.gone = true; changed = true }
   }
@@ -132,6 +147,54 @@ function routeDue (at, nowMs) {
   return at - nowMs <= ROUTE_WITHIN_H * 3600000
 }
 
+// ── 위젯·알림 ──
+
+
+/**
+ * 위젯에 일정 경로를 보여 줄지: 권장 출발 90분 전 ~ 일정 시각, 단 출퇴근 시간대에는 출퇴근 경로 우선
+ * @param {object} trip { departAt, at }
+ * @param {object|null} plan 오늘 dayPlan
+ */
+function widgetShowsTrip (trip, nowMs, plan, nowMin) {
+  if (!trip || !trip.departAt || nowMs >= trip.at) return false
+  if (trip.departAt - nowMs > WIDGET_BEFORE_MIN * 60000) return false
+  if (plan && plan.commute && (D.inWindow(nowMin, plan, 'toWork', 0, 0) || D.inWindow(nowMin, plan, 'toHome', 0, 0))) return false
+  return true
+}
+
+/** 알림 식별자 (같은 일정·같은 종류면 같은 값 → 다시 예약하면 바뀐 시각으로 덮어씀) */
+const alertId = (key, kind) => `mydaily.trip.${key}.${kind}`
+
+/**
+ * 예약할 알림 정하기 (중복 방지). p.alerts = { 15: 예약 시각, 0: 예약 시각 }, p.sent = { 15: true }.
+ * - 예약해 둔 시각이 지났으면 이미 울린 것으로 보고 다시 예약하지 않음
+ * - 울릴 시각이 30초 안이거나 지났으면 예약하지 않음 (뒤늦게 울리지 않게)
+ * - 그 밖에는 새로 계산한 시각으로 예약(덮어쓰기)
+ * p 를 바꾼다.
+ * @returns {{ schedule:[{kind, at}], changed:boolean }}
+ */
+function alertsToSchedule (p, departAt, nowMs) {
+  const out = { schedule: [], changed: false }
+  p.alerts = p.alerts || {}
+  for (const kind of ALERT_KINDS) {
+    if (p.sent && p.sent[kind]) continue
+    const prev = p.alerts[kind]
+    if (prev && prev <= nowMs) { p.sent = { ...(p.sent || {}), [kind]: true }; delete p.alerts[kind]; out.changed = true; continue }
+    const at = departAt - kind * 60000
+    if (at <= nowMs + 30000) continue
+    out.schedule.push({ kind, at })
+    if (prev !== at) { p.alerts[kind] = at; out.changed = true }
+  }
+  return out
+}
+
+/** 알림 문구 */
+function alertText (trip, kind) {
+  const title = (kind ? `${kind}분 후 출발 · ` : '지금 출발 · ') + trip.title
+  const body = `${T.hm(T.seoulMinutesOfDay(new Date(trip.departAt)))} 출발 → ${T.hm(T.seoulMinutesOfDay(new Date(trip.at)))} ${trip.dest}\n${trip.from}에서 ${trip.totalMin}분 · 여유 ${trip.margin}분 · 카카오 예상(${T.hm(T.seoulMinutesOfDay(new Date(trip.fetchedAt)))} 조회 기준)`
+  return { title, body }
+}
+
 /** "오늘 14:00" / "내일 09:30" / "12/19(금) 14:00" */
 function whenText (at, nowMs) {
   const k = T.seoulDateKey(new Date(at))
@@ -165,6 +228,12 @@ module.exports = {
   departAt,
   routeDue,
   whenText,
+  WIDGET_BEFORE_MIN,
+  ALERT_KINDS,
+  widgetShowsTrip,
+  alertId,
+  alertsToSchedule,
+  alertText,
   itemLabel
 }
 
@@ -1337,6 +1406,7 @@ const D = require('./workday')
 const Sec = require('./secrets')
 const C = require('./commute')
 const A = require('./agenda')
+const Tr = require('./trip')
 
 // 단축어 실행은 시간·메모리 제한이 있으므로 요청마다 짧게 (카카오 1번 + 실시간 동시 → 약 15초 안)
 const SHORTCUT_TIMEOUT_S = 7
@@ -1365,47 +1435,19 @@ async function weatherLine (store, settings, dir, timeoutS) {
 
 /** 경로 조회 → 알림. 방향마다 같은 identifier 라 새 알림이 이전 알림을 바꿔 쓴다 */
 /**
- * 미리 알림(시각 있는 미완료)·캘린더 일정(종일 제외)을 30분 전 ~ 7일 뒤까지 읽는다.
- * 처음 읽을 때 iOS 가 접근 허용을 묻는다. 한쪽이 안 되면 그쪽 오류만 남기고 나머지는 쓴다.
- * @returns {Promise<{ items, errors:{rem?, cal?} }>}
+ * 위젯: 등록 일정이 있으면 미리 알림·캘린더를 읽어 보고(결과 ok/오류만 apis.json → 설정에 표시)
+ * 4시간 안의 다음 일정 출발 계획을 만든다 (그때만 카카오 1번). 실패해도 위젯에는 영향 없음
  */
-async function readAgenda (timeoutS = 8) {
-  const now = Date.now()
-  const from = new Date(now - 30 * 60000)
-  const to = new Date(now + 7 * 86400000)
-  const out = { items: [], errors: {} }
-  const one = async (name, fn, map) => {
-    try {
-      const list = await F.withTimeout(fn(), timeoutS, '시간 초과')
-      out.items.push(...(list || []).map(map).filter(Boolean))
-    } catch (e) { out.errors[name] = Sec.safeMessage(e) }
-  }
-  await Promise.all([
-    one('rem', () => Reminder.incompleteDueBetween(from, to), A.fromReminder),
-    one('cal', () => CalendarEvent.between(from, to), A.fromEvent)
-  ])
-  out.items = A.candidates(out.items, now)
-  return out
-}
-
-/** 경로 등록한 일정 불러오기 (정리해서) */
-function loadPlans (store) {
-  return A.cleanPlans(store.loadPlans ? store.loadPlans() : null, Date.now())
-}
-
-/**
- * 위젯 안에서도 미리 알림·캘린더를 읽을 수 있는지 확인 (등록한 일정이 있을 때만, 결과는 apis.json 에 ok/오류만).
- * 다음 단계(위젯 일정 표시)를 위해 아이폰에서 확인하려는 것. 실패해도 위젯에는 영향 없음
- */
-async function probeAgendaInWidget (store) {
+async function widgetTrip (store, settings) {
   try {
-    if (!Object.keys(loadPlans(store).items).length) return
-    const r = await readAgenda(3)
+    if (!Object.keys(Tr.loadPlans(store).items).length) return null
+    const ag = await Tr.readAgenda(3)
     const apis = store.loadApis() || {}
-    const errs = Object.values(r.errors)
+    const errs = Object.values(ag.errors)
     apis.agendaWidget = { ok: errs.length < 2, error: errs.join(' / ') || null, at: Date.now() }
     store.saveApis(apis)
-  } catch (e) { /* 확인 실패는 조용히 */ }
+    return await Tr.nextTrip({ store, settings, agenda: ag, withinMin: 240, timeoutS: 5 })
+  } catch (e) { return null }
 }
 
 /** 출퇴근 기록 불러오기 (정리해서) */
@@ -1501,10 +1543,22 @@ async function widgetView (store, fixedDir, family) {
   // 카카오맵 앱 길찾기 주소 (공식 URL Scheme). 웹 주소(landingURL)는 위젯에서 열리지 않을 때가 있어 앱 주소를 우선
   const ends = F.endsFor(settings, dir)
   v.kakaoURL = kakaoRouteURL(ends.from, ends.to)
+  // 등록한 일정: 권장 출발 90분 전부터는 일정 경로를 보여 준다 (출퇴근 시간대에는 출퇴근 우선)
+  const trip = await widgetTrip(store, settings)
+  v.tripSoon = !!(trip && trip.departAt && trip.departAt - Date.now() <= 180 * 60000 && Date.now() < trip.at)
   // 날씨는 큰 위젯(세로로 긴 위젯 포함)에만
   const weather = family === 'large' || /^extraLarge/.test(family || '')
     ? F.loadWeather({ store, settings, timeoutS: 5 }).then(async w => w.ok ? { ...w, brief: W.brief(w.pt, Date.now(), await offDayFn(store)) } : w).catch(() => null)
     : Promise.resolve(null)
+  if (trip && A.widgetShowsTrip(trip, Date.now(), sit ? sit.plan : null, seoulMinutesOfDay(new Date()))) {
+    v.trip = trip
+    v.fetchedAt = trip.fetchedAt
+    if (trip.kakaoURL) v.kakaoURL = trip.kakaoURL
+    v.weather = await weather
+    return v
+  }
+  // 큰 위젯: 3시간 안의 일정은 한 줄로
+  if (v.tripSoon && !trip.error) v.tripNote = `다음 일정 ${trip.title} · ${D.hhmm(seoulMinutesOfDay(new Date(trip.departAt)))} 출발 (추정)`
   if (!settings.routes[dir]) {
     v.message = '앱에서 ' + R.DIR_LABEL[dir] + ' 내 경로를 지정해 주세요'
     v.weather = await weather
@@ -1557,9 +1611,10 @@ async function run (ctx) {
       const v = await widgetView(store, input.dir, config.widgetFamily)
       dir = v.dir
       // 위젯의 새로고침 아이콘(setAction id 'refresh')으로 다시 그려졌는지 → 아래 줄에 "새로 고침함"
-      await probeAgendaInWidget(store)
       v.manual = !!(args.widgetAction && args.widgetAction.id === 'refresh')
       v.refreshMin = v.plan ? D.refreshMinutes(seoulMinutesOfDay(new Date()), v.plan) : 60
+      // 3시간 안에 출발할 일정이 있으면 10분마다 (실제 시각은 iOS 가 정함)
+      if (v.tripSoon) v.refreshMin = Math.min(v.refreshMin, 10)
       Script.setWidget(buildWidget(v, config.widgetFamily))
     } catch (e) {
       Script.setWidget(buildWidget({ dir, message: '화면을 그리지 못했어요. 눌러서 앱에서 열어 주세요', mine: null, fetchedAt: Date.now() }, config.widgetFamily))
@@ -1592,9 +1647,10 @@ async function run (ctx) {
         return sit
       },
       log: () => loadLog(store),
-      agenda: () => readAgenda(),
-      plans: () => loadPlans(store),
+      agenda: () => Tr.readAgenda(),
+      plans: () => Tr.loadPlans(store),
       savePlans: p => store.savePlans(p),
+      removeAlerts: key => Tr.removeAlerts(key),
       agendaWidget: () => (store.loadApis() || {}).agendaWidget || null,
       saveLog: l => store.saveCommute(l),
       clearLog: () => store.removeCommute(),
@@ -3034,6 +3090,130 @@ function trainsFor (trains, stop) {
 module.exports = { LINES, lineName, stationQueryName, arrivalUrl, parseKstDateTime, etaOf, parseArrivals, directionsOf, trainsFor }
 
   },
+  "trip": function (module, exports, require) {
+// 일정 경로: 미리 알림·캘린더 읽기, 다음 일정 출발 계산, 출발 알림 예약 (Scriptable 전역 사용)
+// 앱(다음 일정 카드)·위젯(출발 90분 전부터)이 같이 쓴다. 판단 규칙은 agenda.js (순수 함수).
+
+const A = require('./agenda')
+const F = require('./fetch')
+const R = require('./route')
+const Sec = require('./secrets')
+const { kakaoRouteURL } = require('./placeLink')
+const { seoulDateKey } = require('./time')
+
+const PLACE_LABEL = { home: '집', work: '회사' }
+
+/**
+ * 미리 알림(시각 있는 미완료)·캘린더 일정(종일 제외)을 30분 전 ~ 7일 뒤까지 읽는다.
+ * 처음 읽을 때 iOS 가 접근 허용을 묻는다. 한쪽이 안 되면 그쪽 오류만 남기고 나머지는 쓴다.
+ * @returns {Promise<{ items, errors:{rem?, cal?} }>}
+ */
+async function readAgenda (timeoutS = 8) {
+  const now = Date.now()
+  const from = new Date(now - 30 * 60000)
+  const to = new Date(now + 7 * 86400000)
+  const out = { items: [], errors: {} }
+  const one = async (name, fn, map) => {
+    try {
+      if (typeof fn !== 'function') throw new Error('이 실행에서는 쓸 수 없음')
+      const list = await F.withTimeout(fn(), timeoutS, '시간 초과')
+      out.items.push(...(list || []).map(map).filter(Boolean))
+    } catch (e) { out.errors[name] = Sec.safeMessage(e) }
+  }
+  await Promise.all([
+    one('rem', typeof Reminder !== 'undefined' && (() => Reminder.incompleteDueBetween(from, to)), A.fromReminder),
+    one('cal', typeof CalendarEvent !== 'undefined' && (() => CalendarEvent.between(from, to)), A.fromEvent)
+  ])
+  out.items = A.candidates(out.items, now)
+  return out
+}
+
+/** 경로 등록한 일정 (정리해서) */
+function loadPlans (store) {
+  return A.cleanPlans(store.loadPlans ? store.loadPlans() : null, Date.now())
+}
+
+/** 다시 읽은 일정으로 맞추기. 지워졌거나 완료된 일정의 예약 알림은 지운다 */
+async function syncPlans (store, plans, agenda) {
+  if (!agenda) return
+  let changed = A.sync(plans, agenda.items, ['rem', 'cal'].filter(k => !agenda.errors[k]))
+  for (const p of Object.values(plans.items)) {
+    if (p.gone && p.alerts) {
+      await removeAlerts(p.key)
+      delete p.alerts
+      changed = true
+    }
+  }
+  if (changed) store.savePlans(plans)
+}
+
+/** 이 일정의 예약 알림 지우기 */
+async function removeAlerts (key) {
+  try { await Notification.removePending(A.ALERT_KINDS.map(k => A.alertId(key, k))) } catch (e) { /* 없음 */ }
+}
+
+/**
+ * 다음 등록 일정의 출발 계획. withinMin 안의 일정이면 카카오 추천 경로(지금 조회 기준 소요시간)로 권장 출발을 계산한다.
+ * 경로 응답은 이번 실행의 화면·알림에만 쓰고 저장하지 않는다.
+ * @param {object} p
+ * @param {object|null} p.agenda readAgenda 결과 (없으면 저장된 제목·시각)
+ * @param {number} p.withinMin 이 시간 안의 일정만 경로 계산 (앱 24시간, 위젯 4시간)
+ * @returns {Promise<object|null>} { key, title, when, at, dest, margin, fetchedAt, later?, error?, from, totalMin, departAt, legs, kakaoURL }
+ */
+async function nextTrip ({ store, settings, agenda = null, withinMin = A.ROUTE_WITHIN_H * 60, timeoutS = 10 }) {
+  const plans = loadPlans(store)
+  if (!Object.keys(plans.items).length) return null
+  await syncPlans(store, plans, agenda)
+  const now = Date.now()
+  const p = A.next(plans, now)
+  if (!p) return null
+  const out = { key: p.key, title: p.title, when: A.whenText(p.at, now), at: p.at, dest: p.dest.name, margin: p.margin, fetchedAt: now }
+  if (p.at - now > withinMin * 60000) { out.later = true; return out }
+  if (!Sec.has('kakao')) { out.error = '카카오 키를 먼저 넣어 주세요'; return out }
+  const plan = await F.planFor({ store, settings, dateKey: seoulDateKey(new Date(p.at)) }).catch(() => null)
+  const wantHere = p.origin === 'here' || (p.origin === 'auto' && p.at - now <= 120 * 60000)
+  const here = wantHere ? await F.currentLocation(Math.min(6, timeoutS)).catch(() => null) : null
+  const o = A.resolveOrigin(p, now, plan, !!here)
+  const round = v => Math.round(v * 1e4) / 1e4
+  const from = o === 'here' ? { lat: round(here.lat), lon: round(here.lon), name: '지금 위치' } : settings.places[o] ? { ...settings.places[o], name: PLACE_LABEL[o] } : null
+  out.from = A.ORIGIN_LABEL[o] + (p.origin === 'auto' ? ' (자동)' : '')
+  if (!from) { out.error = `${PLACE_LABEL[o]} 위치를 먼저 지정해 주세요`; return out }
+  const r = await F.tripRoute({ store, from, to: p.dest, timeoutS })
+  if (!r.ok) { out.error = r.error; return out }
+  out.totalMin = r.route.totalMin
+  out.departAt = A.departAt(p.at, r.route.totalMin, p.margin)
+  out.legs = R.timeline(r.route, [], Math.max(out.departAt, now)).legs
+  out.kakaoURL = kakaoRouteURL(from, p.dest) || r.landingURL
+  await scheduleAlerts(store, plans, p, out)
+  return out
+}
+
+/**
+ * 출발 15분 전·출발 시각 알림 예약 (같은 식별자 → 다시 계산하면 바뀐 시각으로 덮어씀, 이미 울린 건 다시 안 보냄)
+ */
+async function scheduleAlerts (store, plans, p, trip) {
+  try {
+    const now = Date.now()
+    const r = A.alertsToSchedule(p, trip.departAt, now)
+    const base = URLScheme.forRunningScript()
+    for (const a of r.schedule) {
+      const n = new Notification()
+      const t = A.alertText(trip, a.kind)
+      n.identifier = A.alertId(p.key, a.kind)
+      n.threadIdentifier = 'mydaily.trip'
+      n.title = t.title
+      n.body = t.body
+      n.openURL = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'section=trip'
+      n.setTriggerDate(new Date(a.at))
+      await n.schedule()
+    }
+    if (r.changed) store.savePlans(plans)
+  } catch (e) { /* 알림 실패는 화면에 영향 없음 */ }
+}
+
+module.exports = { readAgenda, loadPlans, nextTrip, removeAlerts }
+
+  },
   "ui/app": function (module, exports, require) {
 // 앱 화면 (Scriptable 앱에서 My Daily 를 눌렀을 때) — 날씨·경로 비교·내 경로 지정·설정
 // Scriptable 전역 사용: UITable, Alert, Safari, Location, Pasteboard
@@ -3183,7 +3363,7 @@ async function pickBuses (env, from, stops, current, kakaoNames) {
   const where = stops.map(s => s.name + (s.no ? ` (${s.no})` : '')).join(', ')
   for (;;) {
     const opts = [`완료 (${sel.size}개 선택)`, ...all.map(n => `${sel.has(n) ? '● ' : '○ '}${n}${kakaoNames.includes(n) ? ' · 카카오 경로' : ''}${manual(n) ? ' · 직접 입력 (누르면 지우기)' : stopNames.length && !stopNames.includes(n) ? ' · 이 번호 도착정보 없음' : ''}`), '+ 목록에 없는 버스 직접 입력']
-    const msg = `${from} 에서 탈 버스를 모두 고르세요. ● 누르면 빼고 ○ 누르면 넣어요. 다 고르면 맨 위 "완료".\n고른 버스 중 먼저 도착하는 차로 계산해요.` +
+    const msg = `${from} 에서 탈 버스를 모두 고르세요. 누를 때마다 넣고 빼요. 다 고르면 맨 위 "완료".\n고른 버스 중 먼저 도착하는 차로 계산해요.` +
       (stop ? `\n조회 정류장: ${where}\n타는 버스가 목록에 없으면 정류장 번호가 다를 수 있어요 → "정류장 바꾸기"나 "같은 정류장 묶기"` : '\n(정류장을 찾지 못해 카카오 경로의 버스만 보여요)') + (err ? `\n(정류장 노선 목록 조회 실패: ${err})` : '')
     const i = await U(env).choose('탈 버스 고르기', opts, msg)
     if (i < 0) return null
@@ -3787,7 +3967,10 @@ async function editPlan (env, key) {
   } else {
     if (!await ui.confirm('경로 등록 해제', `${p.title}\n미리 알림·캘린더 일정은 그대로 남아요`, '해제', true)) return false
     delete plans.items[key]
+    if (env.removeAlerts) await env.removeAlerts(key)
   }
+  // 목적지·출발지·여유가 바뀌면 출발 시각이 달라지므로 알림을 새로
+  if (plans.items[key]) delete plans.items[key].sent
   env.savePlans(plans)
   return true
 }
@@ -3822,38 +4005,11 @@ async function agendaMenu (env) {
   return true
 }
 
-/**
- * 다음 등록 일정의 출발 계획 (홈 카드). 24시간 안이면 카카오 추천 경로로 소요시간(지금 조회 기준) → 권장 출발.
- * 경로 응답은 이번 실행의 화면에만 쓰고 저장하지 않는다.
- */
+/** 다음 등록 일정의 출발 계획 (홈 카드, 24시간 안이면 경로 계산·출발 알림 예약) */
 async function nextTrip (env) {
   if (!env.plans) return null
-  const plans = env.plans()
-  if (!Object.keys(plans.items).length) return null
   const ag = env.agenda ? await env.agenda().catch(() => null) : null
-  if (ag && A.sync(plans, ag.items, ['rem', 'cal'].filter(k => !ag.errors[k]))) env.savePlans(plans)
-  const now = Date.now()
-  const p = A.next(plans, now)
-  if (!p) return null
-  const s = env.settings()
-  const out = { key: p.key, title: p.title, when: A.whenText(p.at, now), at: p.at, dest: p.dest.name, margin: p.margin, fetchedAt: now }
-  if (!A.routeDue(p.at, now)) { out.later = true; return out }
-  if (!Sec.has('kakao')) { out.error = '카카오 키를 먼저 넣어 주세요'; return out }
-  const plan = await F.planFor({ store: env.store, settings: s, dateKey: seoulDateKey(new Date(p.at)) }).catch(() => null)
-  const wantHere = p.origin === 'here' || (p.origin === 'auto' && p.at - now <= 120 * 60000)
-  const here = wantHere ? await F.currentLocation().catch(() => null) : null
-  const o = A.resolveOrigin(p, now, plan, !!here)
-  const round = v => Math.round(v * 1e4) / 1e4
-  const from = o === 'here' ? { lat: round(here.lat), lon: round(here.lon), name: '지금 위치' } : s.places[o] ? { ...s.places[o], name: PLACE_LABEL[o] } : null
-  out.from = A.ORIGIN_LABEL[o] + (p.origin === 'auto' ? ' (자동)' : '')
-  if (!from) { out.error = `${PLACE_LABEL[o]} 위치를 먼저 지정해 주세요`; return out }
-  const r = await F.tripRoute({ store: env.store, from, to: p.dest })
-  if (!r.ok) { out.error = r.error; return out }
-  out.totalMin = r.route.totalMin
-  out.departAt = A.departAt(p.at, r.route.totalMin, p.margin)
-  out.legs = R.timeline(r.route, [], Math.max(out.departAt, now)).legs
-  out.kakaoURL = kakaoRouteURL(from, p.dest) || r.landingURL
-  return out
+  return require('../trip').nextTrip({ store: env.store, settings: env.settings(), agenda: ag })
 }
 
 /** 근무시간·점심시간 바꾸기 ('hours' | 'lunch') */
@@ -4035,6 +4191,7 @@ const ICON = {
   down: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   same: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 4.5h8M2 7.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   back: '<svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true"><path d="M10 2 2 10l8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  check: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   cal: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   chevron: '<svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 }
@@ -4087,14 +4244,33 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 -apple-system
 .btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .btn{flex:1;min-width:120px;text-align:center;padding:11px 8px;border-radius:12px;background:var(--chip);font-weight:600;font-size:15px}
 .msg{padding:14px 16px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:12px}
-.dim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:9}
-.sheet{width:100%;max-height:82vh;overflow:auto;background:var(--card);border-radius:20px 20px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom))}
-.sheet .tt{font-weight:700;font-size:17px;text-align:center}
-.sheet .mm{color:var(--sub);font-size:14px;text-align:center;white-space:pre-line;margin:6px 0 12px}
-.sheet .op{padding:14px 12px;border-radius:12px;background:var(--chip);margin-top:8px;font-size:16px;text-align:center}
-.sheet .op.red{color:var(--danger);font-weight:600}
-.sheet .op.cx{background:transparent;color:var(--accent);font-weight:600}
-.sheet input{width:100%;font-size:17px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.dim{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:9;animation:fade .18s ease-out}
+.sheet{width:100%;max-height:84vh;overflow:auto;background:var(--card);border-radius:22px 22px 0 0;padding:10px 16px calc(16px + env(safe-area-inset-bottom));animation:up .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes up{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}
+@keyframes fade{from{background:rgba(0,0,0,0)}}
+.sheet .grab{width:38px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 14px}
+.sheet .tt{font-weight:700;font-size:19px;letter-spacing:-.3px;padding:0 4px}
+.sheet .mm{color:var(--sub);font-size:14px;white-space:pre-line;margin:6px 4px 0;line-height:1.45}
+.sheet .mm.box{background:var(--chip);color:var(--ink);border-radius:14px;padding:12px 14px;margin:12px 0 0;font-size:14px}
+.sheet .ops{background:var(--chip);border-radius:16px;overflow:hidden;margin-top:14px}
+.sheet .op{display:flex;align-items:center;gap:12px;padding:13px 14px;font-size:16px}
+.sheet .op+.op{border-top:1px solid var(--line)}
+.sheet .op:active,.sheet .op.busy{background:var(--line);opacity:1}
+.sheet .op .ot{flex:1;min-width:0}
+.sheet .op .ot b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .op .ot span{display:block;font-size:12.5px;color:var(--sub);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .op svg{color:var(--sub);flex:none}
+.sheet .op .no{flex:none;width:26px;height:26px;border-radius:8px;background:var(--card);color:var(--accent);font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.sheet .op .ck{flex:none;width:26px;height:26px;border-radius:50%;border:2px solid var(--line);color:transparent;display:flex;align-items:center;justify-content:center}
+.sheet .op .ck.on{background:var(--accent);border-color:var(--accent);color:var(--onaccent)}
+.sheet .op .ck svg{color:inherit}
+.sheet .op.red b,.sheet .op.red .no{color:var(--danger)}
+.sheet .btn1{display:block;text-align:center;padding:14px;border-radius:14px;font-size:17px;font-weight:600;margin-top:10px}
+.sheet .ok1{background:var(--accent);color:var(--onaccent)}
+.sheet .cx{background:var(--chip);color:var(--accent)}
+.sheet .btn1:active{opacity:.6}
+.sheet input{width:100%;font-size:17px;padding:13px 14px;border-radius:14px;border:1px solid var(--line);background:var(--chip);color:var(--ink);margin-top:14px;outline:none}
+.sheet input:focus{border-color:var(--accent)}
 .today{display:flex;align-items:center;gap:8px;padding:10px 14px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin:-4px 0 14px}
 .today b{font-weight:600}
 .today svg{color:var(--sub)}
@@ -4220,16 +4396,44 @@ function rowHTML ({ a, label, value, tone, note, chevron = !!a }) {
 }
 
 /** 화면 안 시트 (iOS 알림창 대신. 웹 화면 위에 다른 화면을 띄우지 않으려고) */
+/** 선택지 글자 → [굵은 줄, 작은 설명]: "야근 (퇴근 시각 입력)" / "오늘 13:00 치과 · 경로 있음" */
+function optionParts (o) {
+  const s = String(o).trim()
+  const m = /^(.+?)\s*\(([^()]+)\)$/.exec(s)
+  if (m) return [m[1], m[2]]
+  const i = s.indexOf(' · ')
+  if (i > 0) return [s.slice(0, i), s.slice(i + 3)]
+  const j = s.indexOf('  ')
+  if (j > 0) return [s.slice(0, j), s.slice(j).trim()]
+  return [s, '']
+}
+
+const RED_WORDS = /지우기|해제|삭제|모두 지우기/
+
+/** 화면 안 시트 (iOS 알림창 대신. 웹 화면 위에 다른 화면을 띄우지 않으려고) */
 function sheetHTML (sh) {
   if (!sh) return ''
-  const head = `<div class="tt">${esc(sh.title)}</div>${sh.message ? `<div class="mm">${esc(sh.message)}</div>` : ''}`
+  // 긴 안내(통계 등 여러 줄)는 상자에
+  const long = sh.message && String(sh.message).split('\n').length > 3
+  const head = `<div class="grab"></div><div class="tt">${esc(sh.title)}</div>${sh.message ? `<div class="mm${long ? ' box' : ''}">${esc(sh.message)}</div>` : ''}`
   let body = ''
   if (sh.kind === 'ask' || sh.kind === 'secret') {
-    body = `<input id="sheetin" ${sh.kind === 'secret' ? 'type="password" ' : ''}value="${esc(sh.current || '')}" placeholder="${esc(sh.placeholder || '')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="op" data-a="sheetok">${esc(sh.okLabel || '저장')}</div>`
+    body = `<input id="sheetin" ${sh.kind === 'secret' ? 'type="password" ' : ''}value="${esc(sh.current || '')}" placeholder="${esc(sh.placeholder || '')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div class="btn1 ok1" data-a="sheetok">${esc(sh.okLabel || '저장')}</div>`
+  } else if (sh.options.length === 1 && !sh.destructive) {
+    // 확인 하나뿐(안내): 큰 버튼
+    body = `<div class="btn1 ok1" data-a="sheet:0">${esc(sh.options[0])}</div>`
   } else {
-    body = sh.options.map((o, i) => `<div class="op${sh.destructive && i === 0 ? ' red' : ''}" data-a="sheet:${i}">${esc(o)}</div>`).join('')
+    const ops = sh.options.map((o, i) => {
+      // 여러 개 고르는 목록("● 고름 / ○ 안 고름")은 동그라미 체크, 나머지는 번호
+      const mk = /^([●○])\s*/.exec(String(o))
+      const [main, note] = optionParts(mk ? String(o).slice(mk[0].length) : o)
+      const red = (sh.destructive && i === 0) || RED_WORDS.test(main)
+      const lead = mk ? `<span class="ck${mk[1] === '●' ? ' on' : ''}" aria-label="${mk[1] === '●' ? '고름' : '안 고름'}">${ICON.check}</span>` : `<span class="no">${i + 1}</span>`
+      return `<div class="op${red ? ' red' : ''}" data-a="sheet:${i}">${lead}<span class="ot"><b>${esc(main)}</b>${note ? `<span>${esc(note)}</span>` : ''}</span>${mk ? '' : ICON.chevron}</div>`
+    }).join('')
+    body = `<div class="ops">${ops}</div>`
   }
-  const cancel = sh.noCancel ? '' : '<div class="op cx" data-a="sheet:-1">취소</div>'
+  const cancel = sh.noCancel ? '' : '<div class="btn1 cx" data-a="sheet:-1">취소</div>'
   return `<div class="dim" data-a="sheet:-1"><div class="sheet" data-a="noop">${head}${body}${cancel}</div></div>`
 }
 
@@ -4302,7 +4506,7 @@ function homeBody (state, settings, nowMs) {
   const wx = weatherCard(state.weather)
   // 다음 일정: 출발이 3시간 안이면 맨 위, 아니면 경로 아래
   const trip = tripCard(state.trip, nowMs)
-  const soon = state.trip && state.trip.departAt && state.trip.departAt - nowMs <= 3 * 3600000
+  const soon = state.trip && (state.section === 'trip' || (state.trip.departAt && state.trip.departAt - nowMs <= 3 * 3600000))
   if (soon) parts.push(trip)
   if (state.section === 'weather') parts.push(wx, ...routes)
   else parts.push(...routes, wx)
@@ -4338,7 +4542,7 @@ const pause = ms => new Promise(resolve => typeof Timer !== 'undefined' ? Timer.
  * @param {object} act app.js homeActions
  */
 async function runHome (env, act, dir, section) {
-  const state = { section: section === 'weather' ? 'weather' : 'route', dir, result: null, loading: true, weather: null, last: null }
+  const state = { section: section === 'weather' || section === 'trip' ? section : 'route', dir, result: null, loading: true, weather: null, last: null }
   const wv = new WebView()
   let ver = 0
   await wv.loadHTML(homeHTML(state, env.settings(), Date.now(), ver))
@@ -4766,6 +4970,60 @@ function hero (w, v, size) {
   return [`${hm(p.arriveAt)} 도착${est ? ' · 일부 추정' : ''}`, 'sub']
 }
 
+/**
+ * 일정 경로 큰 글자 줄: "13:08 출발" + 출발까지 타이머 (출발 시각이 지났으면 "지금 출발").
+ * 출발 시각은 카카오 소요시간(조회 시점 기준) 추정 → 둘째 줄에 "추정"
+ */
+function tripHero (w, t, size) {
+  const row = w.addStack()
+  row.centerAlignContent()
+  const left = t.departAt - Date.now()
+  const late = left < 60000
+  text(row, late ? '지금 출발' : `${hm(t.departAt)} 출발`, size, 'bold', late ? 'danger' : 'ink')
+  if (!late) {
+    row.addSpacer()
+    const right = row.addStack()
+    right.layoutVertically()
+    const lab = right.addStack()
+    lab.addSpacer()
+    text(lab, '출발까지', 10, null, 'sub')
+    const d = right.addDate(new Date(t.departAt))
+    d.applyTimerStyle()
+    d.rightAlignText()
+    d.font = Font.semiboldSystemFont(size >= 26 ? 20 : 15)
+    d.textColor = color(left < 15 * 60000 ? 'danger' : 'accent')
+    d.lineLimit = 1
+  }
+  return [`${hm(t.at)} ${t.dest} · ${t.totalMin}분 · 추정`, late ? 'danger' : 'caution']
+}
+
+/** 일정 경로 카드 내용 */
+function tripBody (c, t, family) {
+  const medium = family === 'medium'
+  const tall = /^extraLarge/.test(family || '')
+  const head = c.addStack()
+  head.centerAlignContent()
+  symbol(head, 'calendar', 12, 'accent')
+  head.addSpacer(4)
+  text(head, `일정 · ${t.title}`, 13, 'semibold', 'accent')
+  head.addSpacer()
+  c.addSpacer(medium ? 2 : 4)
+  if (t.error) {
+    text(c, `${hm(t.at)} ${t.title}`, 15, 'semibold', 'ink')
+    text(c, `경로 조회 불가 (${t.error})`, 12, null, 'danger', 2)
+    return
+  }
+  const line2 = tripHero(c, t, medium ? 24 : 30)
+  text(c, line2[0], medium ? 12 : 14, 'semibold', line2[1])
+  c.addSpacer(medium ? 4 : 8)
+  const legs = (t.legs || []).slice(0, tall ? 8 : medium ? 2 : 4)
+  legs.forEach((l, i) => { legRow(c, l, false); if (i < legs.length - 1) c.addSpacer(medium ? 1 : 5) })
+  if (!medium) {
+    c.addSpacer(4)
+    text(c, `${t.from}에서 · 여유 ${t.margin}분 · 카카오 예상`, 11, null, 'sub')
+  }
+}
+
 /** 날씨 2줄: '3° 맑음 · 오늘 8° / -2°' / '어제보다 4°C 추워요 …… 우산 필요 없음' */
 function weatherRows (w, wx, extra) {
   if (!wx || !wx.ok) {
@@ -4954,6 +5212,7 @@ function routeBody (c, v, family) {
   head.addSpacer()
   // 지금 위치에서 내 경로를 못 찾아 출발지 기준으로 계산한 경우 (큰 위젯만, 한 줄)
   if (v.hereNote && !medium) text(c, `지금 위치에선 내 경로 없음 · ${v.dir === 'toWork' ? '집' : '회사'} 기준`, 11, null, 'caution')
+  else if (v.tripNote && !medium) text(c, v.tripNote, 11, null, 'caution')
   c.addSpacer(medium ? 2 : 4)
   if (v.message || !p) {
     text(c, v.message || '앱에서 내 경로를 지정해 주세요', 15, 'semibold', 'ink', 3)
@@ -4994,10 +5253,25 @@ function buildWidget (v, family) {
 
   if (small) {
     // 작은 위젯: 카드 없이, 위젯 전체가 경로 화면(또는 카카오맵)으로
-    w.url = routeURL
-    text(w, R.headLabel(v.dir, v.fromHere), 12, 'semibold', 'accent')
+    w.url = v.trip ? (v.tap === 'kakao' && v.trip.kakaoURL ? v.trip.kakaoURL : appURL('trip')) : routeURL
+    text(w, v.trip ? `일정 · ${v.trip.title}` : R.headLabel(v.dir, v.fromHere), 12, 'semibold', 'accent')
     w.addSpacer(2)
-    if (v.message || !v.mine) {
+    if (v.trip) {
+      if (v.trip.error) text(w, `경로 조회 불가 (${v.trip.error})`, 13, 'semibold', 'danger', 3)
+      else {
+        const line2 = tripHero(w, v.trip, 22)
+        text(w, `${hm(v.trip.at)} · ${v.trip.totalMin}분 · 추정`, 12, 'semibold', line2[1])
+        const l = (v.trip.legs || [])[0]
+        if (l) {
+          w.addSpacer(4)
+          const row = w.addStack()
+          row.centerAlignContent()
+          badge(row, l, 10)
+          row.addSpacer(4)
+          text(row, l.from, 11, null, 'sub')
+        }
+      }
+    } else if (v.message || !v.mine) {
       text(w, v.message || '앱에서 내 경로를 지정해 주세요', 13, 'semibold', 'ink', 4)
     } else {
       const line2 = hero(w, v, 22)
@@ -5023,7 +5297,8 @@ function buildWidget (v, family) {
       weatherRows(card(w, appURL('weather'), 10), v.weather, !tall)
       w.addSpacer(8)
     }
-    routeBody(card(w, routeURL, medium ? 7 : 10), v, family)
+    if (v.trip) tripBody(card(w, v.tap === 'kakao' && v.trip.kakaoURL ? v.trip.kakaoURL : appURL('trip'), medium ? 7 : 10), v.trip, family)
+    else routeBody(card(w, routeURL, medium ? 7 : 10), v, family)
     if (tall && v.weather && v.weather.ok) {
       w.addSpacer(8)
       weatherDetail(card(w, appURL('weather'), 10), v.weather, true)
@@ -5031,7 +5306,7 @@ function buildWidget (v, family) {
     w.addSpacer()
     const wx = large && v.weather && v.weather.ok ? ` · 날씨 ${hm(v.weather.fetchedAt)}${v.weather.stale ? ' (지난 자료)' : ''}` : ''
     // 오늘 근무 상태가 있으면 앞에 ("야근 · 21:00 퇴근 · 교통 20:10 조회")
-    footer(w, `${v.dayLabel ? v.dayLabel + ' · ' : ''}교통 ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual, medium ? 22 : 26)
+    footer(w, `${v.dayLabel ? v.dayLabel + ' · ' : ''}${v.trip ? '일정 경로' : '교통'} ${hm(v.fetchedAt)}${wx} 조회`, 6, v.manual, medium ? 22 : 26)
   }
   // 출퇴근 시간대에는 10분, 그 밖에는 드물게 갱신을 요청 (실제 시각은 iOS가 결정)
   w.refreshAfterDate = new Date(Date.now() + (v.refreshMin || 10) * 60000)
