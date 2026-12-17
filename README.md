@@ -27,6 +27,7 @@
 1. [설치 1단계 — Scriptable 설치하고 로더 붙여넣기](docs/setup-01-scriptable.md)
 2. [설치 2단계 — 공공데이터포털 키 받기 · 정류장 등록](docs/setup-02-api-keys.md)
 3. [설치 3단계 — 출퇴근 시간 자동 알림 · 위젯](docs/setup-03-shortcuts.md)
+4. [일정 경로 — 미리 알림·캘린더 일정에 경로 붙이기](docs/setup-04-agenda.md)
 
 문제가 생기면 [문제 해결](docs/troubleshooting.md)을 보세요.
 

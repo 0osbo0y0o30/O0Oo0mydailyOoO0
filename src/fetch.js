@@ -430,6 +430,37 @@ async function situation ({ store, settings, now = new Date(), dir = null, allow
 }
 
 /**
+ * 어느 날의 근무 계획 (일정 출발지 자동 판단용). 오늘이면 오늘 상태(야근 등), 다른 날은 휴가 기간·공휴일만
+ */
+async function planFor ({ store, settings, dateKey, now = new Date() }) {
+  const extra = await loadHolidays({ store, now, allowFetch: false }).catch(() => null)
+  const today = seoulDateKey(now)
+  const day = D.cleanDay(store.loadDay ? store.loadDay() : null, today)
+  const d = dateKey === today ? day : { status: 'auto', endAt: null, leave: day.leave }
+  return D.dayPlan({ dateKey, work: settings.work, day: d, offReason: H.skipReasonOf(dateKey, extra) || null, skipHolidays: true })
+}
+
+/**
+ * 일정 경로: 출발지 → 목적지 카카오 추천 경로 하나 (지금 조회 기준 소요시간, 실시간 없음). 응답은 저장하지 않는다.
+ * @returns {Promise<{ ok, error, route, landingURL, fetchedAt }>}
+ */
+async function tripRoute ({ store, from, to, timeoutS = 10 }) {
+  const out = { ok: false, error: null, route: null, landingURL: null, fetchedAt: Date.now() }
+  const ses = createSession(store, timeoutS)
+  try {
+    const r = await ses.routes(from, to)
+    out.route = (r.routes || [])[0] || null
+    out.landingURL = r.landingURL || null
+    if (!out.route) throw new Error('경로 없음')
+    out.ok = true
+  } catch (e) {
+    out.error = clean(e)
+  }
+  ses.save()
+  return out
+}
+
+/**
  * 한 방향 경로 비교: 카카오 경로 → 내 경로·추천·최단 → 실시간 반영.
  * origin(지금 위치)이 있으면 먼저 지금 위치에서 조회해 내 경로의 남은 구간과 같은 경로를 쓴다.
  * 같은 경로가 없거나 조회가 안 되면 집·회사 기준으로 다시 조회한다 (hereNote 로 알림).
@@ -600,4 +631,4 @@ async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.n
   }
 }
 
-module.exports = { situation, sameStopCandidates, stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+module.exports = { planFor, tripRoute, situation, sameStopCandidates, stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }

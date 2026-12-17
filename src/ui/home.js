@@ -29,6 +29,7 @@ const ICON = {
   down: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   same: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 4.5h8M2 7.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   back: '<svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true"><path d="M10 2 2 10l8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  cal: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   chevron: '<svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 }
 
@@ -137,6 +138,31 @@ function routeCard (ch, i, nowMs) {
 <div class="legs">${p.legs.map(legHTML).join('')}</div></div>`
 }
 
+/**
+ * 다음 일정 카드 (등록한 일정이 있을 때). t: app.js nextTrip() 결과
+ * 출발 시각은 카카오 소요시간(지금 조회 기준) 추정 → 항상 "추정" 표시
+ */
+function tripCard (t, nowMs) {
+  if (!t) return ''
+  if (!t.title) return t.error ? `<div class="msg danger">다음 일정을 불러오지 못했어요 (${esc(t.error)})</div>` : ''
+  const head = `<div class="h">다음 일정<small>${t.departAt ? '카카오 예상 · 지금 조회 기준' : ''}</small></div>`
+  const name = `<div style="font-weight:600">${esc(t.title)}</div><div class="sub">${esc(t.when)} · ${esc(t.dest)}</div>`
+  let body
+  if (t.later) body = '<div class="sub" style="margin-top:10px">일정 24시간 전부터 출발 시각을 계산해요</div>'
+  else if (t.error) body = `<div class="danger" style="margin-top:10px">경로 조회 불가 (${esc(t.error)})</div>`
+  else {
+    const late = t.departAt <= nowMs
+    const right = late
+      ? '<div class="count hot"><b>지금</b><span class="tiny">늦을 수 있어요</span></div>'
+      : `<div class="count" data-leave="${t.departAt}"><b>${Math.round((t.departAt - nowMs) / 60000)}분 후</b><span class="tiny">출발까지</span></div>`
+    body = `<div class="flex" style="margin-top:10px"><div class="sp"><div class="big${late ? ' danger' : ''}">${late ? '지금 출발' : hm(t.departAt) + ' 출발'}</div>
+<div class="sub">${esc(t.from)}에서 ${t.totalMin}분 · 여유 ${t.margin}분</div></div>${right}</div>
+<div class="legs">${(t.legs || []).map(legHTML).join('')}</div>`
+  }
+  const btns = `<div class="btns">${t.kakaoURL ? '<div class="btn" data-a="tripKakao">카카오맵에서 열기</div>' : ''}<div class="btn" data-a="trip">일정 고치기</div></div>`
+  return `<div class="card">${head}${name}${body}${btns}</div>`
+}
+
 function weatherCard (wx) {
   if (!wx) return '<div class="msg sub">날씨 조회 중…</div>'
   if (!wx.ok) return `<div class="msg danger">날씨 조회 불가 (${esc(wx.error)})</div>`
@@ -218,6 +244,10 @@ function settingsBody (info) {
       row('work:lunch', '점심시간', `${info.work.lunchStart}–${info.work.lunchEnd}`, '', '반차 계산에 써요'),
       row('tog:live', '이동 중엔 지금 위치에서', info.liveRoute ? '켜짐' : '꺼짐', '', '출퇴근 중 집·회사 밖일 때 · 위치 저장 안 함')
     ], '출퇴근 시간대 기준') : '',
+    info.plans != null ? card('일정 경로', [
+      row('agenda', '미리 알림·캘린더 일정', info.plans ? `${info.plans}개 등록` : '등록 없음', '', '경로 붙일 일정 고르기 · 홈 위 달력 버튼과 같아요'),
+      rowHTML({ label: '위젯에서 일정 읽기', value: info.agendaWidget ? (info.agendaWidget.ok ? '확인됨' : '안 됨') : '아직 모름', tone: info.agendaWidget ? (info.agendaWidget.ok ? 'ok' : 'caution') : '', note: info.agendaWidget && !info.agendaWidget.ok ? info.agendaWidget.error : '등록 일정이 있으면 위젯이 갱신될 때 확인해요' })
+    ], '이 아이폰에만 저장') : '',
     info.log ? card('출퇴근 기록', [
       row('log', '오늘', info.log.short || '없음', '', info.log.today || '누르면 보기·고치기 (지난 날도)'),
       row('stats', '통계', info.log.avg || '기록 모으는 중', '', '최근 30일 평균 · 요일별 · 튀는 날 빼고'),
@@ -246,7 +276,7 @@ function homeBody (state, settings, nowMs) {
   const res = state.result
   const parts = []
   parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
-<span class="ib" data-a="refresh" aria-label="새로고침">${ICON.refresh}</span><span class="ib" data-a="settings" aria-label="설정">${ICON.gear}</span></div>`)
+<span class="ib" data-a="refresh" aria-label="새로고침">${ICON.refresh}</span><span class="ib" data-a="agenda" aria-label="일정 경로">${ICON.cal}</span><span class="ib" data-a="settings" aria-label="설정">${ICON.gear}</span></div>`)
   // 오늘 근무 상태 (누르면 야근·반차 등 고르기)
   if (state.today) parts.push(`<div class="today" data-a="day"><div class="sp"><span class="tiny">오늘 근무</span> <b>${esc(state.today.label)}</b><div class="tiny">${esc(state.today.detail)}</div>${state.today.rec ? `<div class="tiny">${esc(state.today.rec)}</div>` : ''}</div>${ICON.chevron}</div>`)
   const routes = []
@@ -264,8 +294,13 @@ function homeBody (state, settings, nowMs) {
     res.list.forEach((ch, i) => routes.push(routeCard(ch, i, res.fetchedAt || nowMs)))
   }
   const wx = weatherCard(state.weather)
+  // 다음 일정: 출발이 3시간 안이면 맨 위, 아니면 경로 아래
+  const trip = tripCard(state.trip, nowMs)
+  const soon = state.trip && state.trip.departAt && state.trip.departAt - nowMs <= 3 * 3600000
+  if (soon) parts.push(trip)
   if (state.section === 'weather') parts.push(wx, ...routes)
   else parts.push(...routes, wx)
+  if (!soon) parts.push(trip)
   parts.push(mineCard(settings, state.dir, state))
   parts.push('<div class="foot">경로 카드를 누르면 내 경로 지정·카카오맵<br>실시간: 버스·지하철 도착 정보 · 추정: 카카오 소요시간 기준</div>')
   parts.push(sheetHTML(state.sheet))
@@ -349,6 +384,8 @@ async function runHome (env, act, dir, section) {
     const today = () => (act.today ? act.today() : Promise.resolve(null)).then(t => { state.today = t }, () => null)
     const td = today()
     const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String((e && e.message) || e) } })
+    const loadTrip = () => (act.nextTrip ? act.nextTrip() : Promise.resolve(null)).then(t => { state.trip = t }, () => null)
+    const tp = loadTrip()
     // 경로 조회는 방향별로 이번 실행 동안만 기억 (90초 안에 방향을 다시 바꾸면 다시 부르지 않음). 저장은 안 함
     const memo = {}
     const loadRoute = async (force = true) => {
@@ -363,6 +400,7 @@ async function runHome (env, act, dir, section) {
     await loadRoute()
     await wx
     await td
+    await tp
     for (;;) {
       if (closed) break
       if (state.view === 'settings') state.info = { ...act.settingsInfo(), today: state.today }
@@ -381,9 +419,10 @@ async function runHome (env, act, dir, section) {
       else if (name === 'key') await act.key(arg)
       else if (name === 'tog') act.toggle(arg)
       else if (name === 'docs') act.docs()
+      else if (name === 'agenda') { if (await act.agenda()) await loadTrip() } else if (name === 'trip') { if (state.trip && await act.trip(state.trip.key)) await loadTrip() } else if (name === 'tripKakao') act.tripKakao(state.trip)
       else if (name === 'log') { if (await act.log()) await today() } else if (name === 'stats') await act.stats()
       else if (name === 'legacy') await act.legacy()
-      else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await loadRoute()
+      else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await Promise.all([loadRoute(), loadTrip()])
       else if (name === 'choice') { if (await act.choice(state, Number(arg))) await reloadAll() } else if (name === 'bus') { const k = act.routeKey(); await act.bus(state, Number(arg)); if (act.routeKey() !== k) await loadRoute() }
       else if (name === 'pickAll') { if (await act.pickAll(state)) await reloadAll() } else if (name === 'unpin') { if (await act.unpin(state)) await reloadAll() } else if (name === 'kakao') await act.kakao(state)
       else if (name === 'notify') state.last = await act.notify(state.dir)
