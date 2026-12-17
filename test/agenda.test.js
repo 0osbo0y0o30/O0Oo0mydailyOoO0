@@ -69,3 +69,41 @@ test('권장 출발·표시', () => {
   assert.equal(A.whenText(AT('2026-12-19', '14:00'), NOW), '12/19(토) 14:00')
   assert.equal(A.itemLabel({ title: '치과', at: AT('2026-12-16', '14:00') }, NOW, true), '오늘 14:00 치과 · 경로 있음')
 })
+
+test('위젯에 일정 경로: 권장 출발 90분 전 ~ 일정 시각, 출퇴근 시간대엔 출퇴근 우선', () => {
+  const day = '2026-12-16'
+  const trip = { departAt: AT(day, '12:08'), at: AT(day, '13:00') }
+  const show = (now) => A.widgetShowsTrip(trip, AT(day, now), plan(day), Number(now.slice(0, 2)) * 60 + Number(now.slice(3)))
+  assert.equal(show('10:30'), false) // 98분 전
+  assert.equal(show('10:40'), true)
+  assert.equal(show('12:30'), true) // 출발 시각 지남 → "지금 출발"
+  assert.equal(show('13:00'), false)
+  const early = { departAt: AT(day, '08:20'), at: AT(day, '09:30') }
+  assert.equal(A.widgetShowsTrip(early, AT(day, '08:00'), plan(day), 480), false) // 출근 시간대
+  assert.equal(A.widgetShowsTrip(early, AT(day, '08:00'), plan(day, 'remote'), 480), true) // 재택이면 일정
+  assert.equal(A.widgetShowsTrip({ at: AT(day, '13:00') }, AT(day, '12:00'), plan(day), 720), false) // 경로 없음
+})
+
+test('출발 알림: 15분 전·출발 시각, 시각이 바뀌면 덮어쓰기, 지난 건 울린 것으로 보고 다시 안 보냄', () => {
+  const p = {}
+  const dep = AT('2026-12-16', '12:08')
+  let r = A.alertsToSchedule(p, dep, AT('2026-12-16', '11:00'))
+  assert.deepEqual(r.schedule, [{ kind: 15, at: dep - 15 * 60000 }, { kind: 0, at: dep }])
+  assert.equal(r.changed, true)
+  // 같은 시각이면 바뀐 것 없음, 다시 예약(같은 식별자라 덮어씀)
+  r = A.alertsToSchedule(p, dep, AT('2026-12-16', '11:10'))
+  assert.equal(r.changed, false)
+  assert.equal(r.schedule.length, 2)
+  // 출발이 5분 늦어짐 → 바뀐 시각으로
+  r = A.alertsToSchedule(p, dep + 5 * 60000, AT('2026-12-16', '11:20'))
+  assert.deepEqual(r.schedule.map(x => x.at), [dep - 10 * 60000, dep + 5 * 60000])
+  // 15분 전 알림 시각이 지남 → 울린 것으로, 출발 알림만
+  r = A.alertsToSchedule(p, dep + 5 * 60000, AT('2026-12-16', '12:00'))
+  assert.deepEqual(r.schedule.map(x => x.kind), [0])
+  assert.deepEqual(p.sent, { 15: true })
+  // 출발 시각이 30초 안이면 예약하지 않음
+  const q = {}
+  assert.deepEqual(A.alertsToSchedule(q, dep, dep - 20000).schedule, [])
+  const t = A.alertText({ title: '치과', departAt: dep, at: AT('2026-12-16', '13:00'), dest: '치과의원', from: '집', totalMin: 42, margin: 10, fetchedAt: AT('2026-12-16', '11:00') }, 15)
+  assert.deepEqual(t, { title: '15분 후 출발 · 치과', body: '12:08 출발 → 13:00 치과의원\n집에서 42분 · 여유 10분 · 카카오 예상(11:00 조회 기준)' })
+})

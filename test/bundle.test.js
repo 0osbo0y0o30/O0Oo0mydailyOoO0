@@ -54,7 +54,7 @@ function apiResponse (url) {
 }
 
 function makeEnv ({ override, iosVersion, nowMs, loc, widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [], agenda = null }) {
-  const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
+  const out = { widget: null, shortcutOutput: null, notifications: [], removed: [], table: null, requests: [], alerts: [] }
 
   class Request {
     constructor (url) { this.url = url; this.response = null; this.headers = {} }
@@ -71,7 +71,9 @@ function makeEnv ({ override, iosVersion, nowMs, loc, widgetAction, web, family,
     }
   }
   class Notification {
-    async schedule () { out.notifications.push({ id: this.identifier, thread: this.threadIdentifier, title: this.title, body: this.body, url: this.openURL }) }
+    setTriggerDate (d) { this.trigger = new Date(d).getTime() }
+    async schedule () { out.notifications.push({ id: this.identifier, thread: this.threadIdentifier, title: this.title, body: this.body, url: this.openURL, ...(this.trigger ? { trigger: this.trigger } : {}) }) }
+    static async removePending (ids) { out.removed.push(...ids) }
   }
   class UITableRow {
     constructor () { this.cells = [] }
@@ -713,7 +715,7 @@ test('한 번 정한 뒤 고치기: 직접 넣은 버스 빼기·지우기, 묶�
   let e = makeEnv({ mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['bus:0', 'sheet:2', 'sheet:0'] })
   await e.run()
   assert.deepEqual(saved().legs[0].names, ['5530'])
-  assert.ok(e.out.web.pages.some(p => p.includes('버스 빼기: 7777') && p.includes('묶음 풀기: 앞정류장 (22002)')))
+  assert.ok(e.out.web.pages.some(p => p.includes('버스 빼기: 7777') && p.includes('<b>묶음 풀기: 앞정류장</b><span>22002</span>')))
   assert.ok(e.out.web.pages.some(p => p.includes('22001+22002 묶음 · 앞정류장')))
   // 버스가 하나면 "버스 빼기" 없음 → 4번이 묶음 풀기
   e = makeEnv({ mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['bus:0', 'sheet:3', 'sheet:0'] })
@@ -724,7 +726,7 @@ test('한 번 정한 뒤 고치기: 직접 넣은 버스 빼기·지우기, 묶�
   e = makeEnv({ mode: 'app', libDir: lib, query: { dir: 'toWork' }, web: ['bus:0', 'sheet:0', 'sheet:3', 'sheetok:1234', 'sheet:3', 'sheet:0', 'sheet:0'] })
   await e.run()
   const pick = e.out.web.pages.filter(p => p.includes('class="tt">탈 버스 고르기'))
-  assert.ok(pick.some(p => p.includes('● 1234 · 직접 입력 (누르면 지우기)')))
+  assert.ok(pick.some(p => p.includes('<span class="ck on" aria-label="고름">') && p.includes('<b>1234 · 직접 입력</b><span>누르면 지우기</span>')))
   assert.ok(!pick[pick.length - 1].includes('1234'))
   assert.deepEqual(saved().legs[0].names, ['5530'])
   // 내 경로 줄: 다시 고르기 / 해제
@@ -737,7 +739,7 @@ test('휴가 기간은 지우지 않고 바꿀 수 있다', async () => {
   const lib = withDay({ places: PLACES }, { leave: { from: '2026-12-20', to: '2026-12-22' } })
   const e = makeEnv({ nowMs: WED('12:00'), mode: 'app', libDir: lib, web: ['day', 'sheet:7', 'sheetok:12-21', 'sheetok:12-24'] })
   await e.run()
-  assert.ok(e.out.web.pages.some(p => p.includes('연차·휴가 기간 바꾸기 (2026-12-20 ~ 2026-12-22)') && p.includes('연차·휴가 기간 지우기')))
+  assert.ok(e.out.web.pages.some(p => p.includes('<b>연차·휴가 기간 바꾸기</b><span>2026-12-20 ~ 2026-12-22</span>') && p.includes('연차·휴가 기간 지우기')))
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(lib, 'day.json'), 'utf8')).leave, { from: '2026-12-21', to: '2026-12-24' })
 })
 
@@ -899,7 +901,10 @@ test('일정 경로: 미리 알림 일정 고르기 → 장소 검색 → 등록
   assert.match(list, /오늘 15:00 회의/)
   assert.doesNotMatch(list, /시각 없는 할 일/)
   const saved = JSON.parse(fs.readFileSync(path.join(lib, 'plans.json'), 'utf8'))
-  assert.deepEqual(saved.items['rem:r1'], { key: 'rem:r1', title: '치과', at: WED('13:00'), dest: { name: '테스트 회사', lat: 37.6, lon: 127.1 }, origin: 'auto', margin: 10 })
+  const { alerts, ...reg } = saved.items['rem:r1']
+  assert.deepEqual(reg, { key: 'rem:r1', title: '치과', at: WED('13:00'), dest: { name: '테스트 회사', lat: 37.6, lon: 127.1 }, origin: 'auto', margin: 10 })
+  // 24시간 안이라 앱을 열 때 출발 알림도 예약됨
+  assert.deepEqual(Object.keys(alerts), ['0', '15'])
   const last = pages[pages.length - 1]
   assert.match(last, /다음 일정<small>카카오 예상 · 지금 조회 기준/)
   assert.match(last, /오늘 13:00 · 테스트 회사/)
@@ -920,7 +925,7 @@ test('일정 경로: 캘린더 장소로 검색어 채움, 등록 후 고치기(
   // 달력 → 목록에서 회의(1, 경로 있음) → 해제(3) → 확인
   e = makeEnv({ nowMs: WED('09:30'), mode: 'app', libDir: lib, agenda: AGENDA(), web: ['agenda', 'sheet:1', 'sheet:3', 'sheet:0'] })
   await e.run()
-  assert.ok(e.out.web.pages.some(p => p.includes('오늘 15:00 회의 · 경로 있음')))
+  assert.ok(e.out.web.pages.some(p => p.includes('<b>오늘 15:00 회의</b><span>경로 있음</span>')))
   saved = JSON.parse(fs.readFileSync(path.join(lib, 'plans.json'), 'utf8'))
   assert.deepEqual(saved.items, {})
   // 새로 등록할 때 캘린더 장소 첫 줄이 검색어로
@@ -945,4 +950,47 @@ test('일정 경로: 접근 거부면 안내, 24시간 넘게 남은 일정은 �
   e = makeEnv({ nowMs: WED('10:30'), mode: 'widget', family: 'medium', libDir: lib, agenda: { reminders: [] } })
   await e.run()
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(lib, 'apis.json'), 'utf8')).agendaWidget, { ok: true, error: null, at: WED('10:30') })
+})
+
+test('일정 경로 위젯: 권장 출발 90분 전부터 일정 경로 + 출발 15분 전·출발 알림 예약, 출퇴근 시간대엔 출퇴근 우선', async () => {
+  const plansFile = at => JSON.stringify({ v: 1, items: { 'rem:r1': { key: 'rem:r1', title: '치과', at, dest: { name: '치과의원', lat: 37.55, lon: 127.05 }, origin: 'home', margin: 10 } } })
+  const ag = at => ({ reminders: [{ identifier: 'r1', title: '치과', dueDate: new Date(at), dueDateIncludesTime: true, isCompleted: false }] })
+  const lib = withSettings({ places: PLACES, routes: { toWork: HOME_MINE, toHome: HOME_MINE } })
+  fs.writeFileSync(path.join(lib, 'plans.json'), plansFile(WED('13:00')))
+  let e = makeEnv({ nowMs: WED('11:30'), mode: 'widget', family: 'large', libDir: lib, agenda: ag(WED('13:00')) })
+  await e.run()
+  let t = widgetText(e.out.widget)
+  assert.match(t, /일정 · 치과/)
+  assert.match(t, /\d\d:\d\d 출발 출발까지 \[타이머/)
+  assert.match(t, /13:00 치과의원 · \d+분 · 추정/)
+  assert.match(t, /집에서 · 여유 10분 · 카카오 예상/)
+  assert.match(t, /일정 경로 11:30/)
+  // 출퇴근 경로는 부르지 않음 (일정 경로 1번만)
+  assert.equal(e.out.requests.filter(r => r.url.includes('publictraffic')).length, 1)
+  assert.deepEqual(e.out.notifications.map(n => n.id), ['mydaily.trip.rem:r1.15', 'mydaily.trip.rem:r1.0'])
+  const n0 = e.out.notifications[1]
+  assert.equal(n0.trigger - e.out.notifications[0].trigger, 15 * 60000)
+  assert.match(e.out.notifications[0].title, /^15분 후 출발 · 치과$/)
+  assert.match(n0.body, /출발 → 13:00 치과의원\n집에서 \d+분 · 여유 10분 · 카카오 예상\(11:30 조회 기준\)/)
+  assert.match(n0.url, /section=trip/)
+  const saved = JSON.parse(fs.readFileSync(path.join(lib, 'plans.json'), 'utf8')).items['rem:r1']
+  assert.deepEqual(Object.keys(saved.alerts), ['0', '15'])
+  // 출발 15분 전 알림 시각이 지난 뒤 다시 실행 → 15분 전 알림은 다시 안 보냄
+  e = makeEnv({ nowMs: saved.alerts[15] + 60000, mode: 'widget', family: 'medium', libDir: lib, agenda: ag(WED('13:00')) })
+  await e.run()
+  assert.deepEqual(e.out.notifications.map(n => n.id), ['mydaily.trip.rem:r1.0'])
+  assert.equal(JSON.parse(fs.readFileSync(path.join(lib, 'plans.json'), 'utf8')).items['rem:r1'].sent[15], true)
+  // 미리 알림에서 완료 → 예약 알림 지움, 위젯은 출퇴근으로
+  e = makeEnv({ nowMs: WED('12:00'), mode: 'widget', family: 'medium', libDir: lib, agenda: { reminders: [] } })
+  await e.run()
+  assert.deepEqual(e.out.removed, ['mydaily.trip.rem:r1.15', 'mydaily.trip.rem:r1.0'])
+  assert.doesNotMatch(widgetText(e.out.widget), /일정 ·/)
+  // 출근 시간대(08:00)의 09:30 일정 → 출퇴근 경로, 큰 위젯에 한 줄
+  const lib2 = withSettings({ places: PLACES, routes: { toWork: HOME_MINE } })
+  fs.writeFileSync(path.join(lib2, 'plans.json'), plansFile(WED('09:30')))
+  e = makeEnv({ nowMs: WED('08:00'), mode: 'widget', family: 'large', libDir: lib2, agenda: ag(WED('09:30')) })
+  await e.run()
+  t = widgetText(e.out.widget)
+  assert.doesNotMatch(t, /일정 · 치과/)
+  assert.match(t, /다음 일정 치과 · \d\d:\d\d 출발 \(추정\)/)
 })
