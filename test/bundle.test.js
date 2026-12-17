@@ -464,7 +464,7 @@ test('위젯 크기별: 큰 위젯은 우산·옷차림, 세로로 긴 위젯은
   assert.match(tt, /^2° 비 · /m)
   assert.match(tt, /^(오늘|내일) 날씨$/m)
   // 아이콘 칸 + 제목·설명 두 줄: 우산(구간·비 시각), 옷차림
-  assert.match(tt, /^(오늘|내일) 날씨\n우산 필요\n출근길[^\n]*비[^\n]*\n패딩, 장갑, 목도리 추천\n/m)
+  assert.match(tt, /^(오늘|내일) 날씨\n우산 필요\n(출근길|점심|퇴근길|오전|오후|저녁)[^\n]*비[^\n]*\n패딩, 장갑, 목도리 추천\n/m)
   assert.ok(T.out.widget.symbols.includes('tshirt'))
   // 시각 4칸: 이름·시각, 하늘 아이콘, 비 확률, 기온, 전날 대비(화살표 + 도), 전날 기온
   assert.match(tt, /^아침 7:30 (\d+% )?2° (7° 어제 9°|비슷 오늘 2°) 점심 12:00 .* 밤 21:00 /m)
@@ -805,4 +805,73 @@ test('경기 버스 활용신청을 안 했으면 경기 검색을 건너뛴다 
   await e.run()
   assert.ok(e.out.requests.some(r => r.url.includes('6410000')))
   assert.doesNotMatch(fs.readFileSync(path.join(lib, 'apis.json'), 'utf8'), /ggOff/)
+})
+
+// ── 출퇴근 기록 ──
+const readLog = lib => JSON.parse(fs.readFileSync(path.join(lib, 'commute.json'), 'utf8'))
+function withLog (settings, days) {
+  const dir = withSettings(settings)
+  fs.writeFileSync(path.join(dir, 'commute.json'), JSON.stringify({ v: 1, days }))
+  return dir
+}
+const tripDays = durs => Object.fromEntries(durs.map((d, i) => [`2026-12-${String(15 - i).padStart(2, '0')}`, { e: { depHome: { t: 450, src: 'sc' }, arrWork: { t: 450 + d, src: 'sc' } } }]))
+
+test('단축어 위치 자동화: "집 출발"·"회사 도착" 기록(알림 없음), 시간대 밖·재택이면 안 함', async () => {
+  const lib = withLog({ places: PLACES, routes: { toWork: HOME_MINE } }, tripDays([50, 52, 54]))
+  let e = makeEnv({ nowMs: WED('07:36'), inApp: true, shortcutParameter: '집 출발', libDir: lib })
+  await e.run()
+  assert.equal(e.out.shortcutOutput, '집 출발 07:36 기록')
+  assert.equal(e.out.notifications.length, 0)
+  assert.equal(e.out.requests.length, 0)
+  e = makeEnv({ nowMs: WED('08:33'), inApp: true, shortcutParameter: ['회사 도착'], libDir: lib })
+  await e.run()
+  assert.equal(e.out.shortcutOutput, '회사 도착 08:33 기록 · 57분 걸림 (평균 53분)')
+  // 평균엔 오늘 57분도 들어감: (50+52+54+57)/4
+  assert.deepEqual(readLog(lib).days['2026-12-16'].e, { depHome: { t: 456, src: 'sc', err: 0 }, arrWork: { t: 513, src: 'sc', err: 0 } })
+  // 저녁에 집을 나섬 → 출근 기록 시간 밖
+  e = makeEnv({ nowMs: WED('21:00'), inApp: true, shortcutParameter: '집 출발', libDir: lib })
+  await e.run()
+  assert.equal(e.out.shortcutOutput, '집 출발: 오늘은 출근 기록 시간(05:00–12:00) 밖이라 기록하지 않았어요')
+  const r = withDay({ places: PLACES }, { date: '2026-12-16', status: 'remote' })
+  e = makeEnv({ nowMs: WED('07:36'), inApp: true, shortcutParameter: '집 출발', libDir: r })
+  await e.run()
+  assert.equal(e.out.shortcutOutput, '집 출발: 오늘은 재택이라 기록하지 않았어요')
+  assert.ok(!fs.existsSync(path.join(r, 'commute.json')))
+})
+
+test('위젯이 본 위치로 출발 추정 (좌표는 저장 안 함), 설정에서 끄면 안 함', async () => {
+  const lib = withSettings({ places: PLACES, routes: { toWork: HOME_MINE } })
+  let e = makeEnv({ nowMs: WED('07:20'), loc: { lat: 37.5001, lon: 127.0001 }, mode: 'widget', family: 'medium', libDir: lib })
+  await e.run()
+  e = makeEnv({ nowMs: WED('07:40'), loc: { lat: 37.55123456, lon: 127.0498765 }, mode: 'widget', family: 'medium', libDir: lib })
+  await e.run()
+  const log = readLog(lib)
+  assert.deepEqual(log.days['2026-12-16'].e.depHome, { t: 450, src: 'loc', err: 10 })
+  assert.deepEqual(log.days['2026-12-16'].seen, { w: 'away', t: 460 })
+  assert.ok(!/37\.5|127\.0/.test(fs.readFileSync(path.join(lib, 'commute.json'), 'utf8')))
+  const off = withSettings({ places: PLACES, routes: { toWork: HOME_MINE }, logByLocation: false })
+  e = makeEnv({ nowMs: WED('07:20'), loc: { lat: 37.5001, lon: 127.0001 }, mode: 'widget', family: 'medium', libDir: off })
+  await e.run()
+  assert.ok(!fs.existsSync(path.join(off, 'commute.json')))
+})
+
+test('경로 조회가 안 되면 알림에 내 기록 평균으로 출발 시각 (개인 통계 추정)', async () => {
+  const lib = withLog({ places: PLACES, routes: { toWork: HOME_MINE } }, tripDays([50, 52, 54]))
+  const e = makeEnv({ nowMs: WED('07:00'), inApp: true, network: false, shortcutParameter: '출근', libDir: lib })
+  await e.run()
+  assert.equal(e.out.notifications.length, 1)
+  assert.match(e.out.notifications[0].body, /^경로 조회 불가 .*\n내 기록 평균 52분 → 09:00 도착하려면 08:08 출발 \(개인 통계 추정\)/)
+})
+
+test('앱: 설정의 출퇴근 기록 카드, 오늘 기록 직접 고치기, 통계 보기', async () => {
+  const lib = withLog({ places: PLACES, routes: { toWork: HOME_MINE } }, tripDays([50, 52, 54]))
+  // 설정 → 오늘 기록 → 집 출발(0) → 시각 입력(1) → 07:40 → 회사 도착(1) → 시각 입력 → 08:35 → 닫기 → 통계 → 확인 → 뒤로
+  const e = makeEnv({ nowMs: WED('09:30'), mode: 'app', libDir: lib, web: ['settings', 'log', 'sheet:0', 'sheet:1', 'sheetok:07:40', 'sheet:1', 'sheet:1', 'sheetok:08:35', 'sheet:-1', 'stats', 'sheet:0', 'back'] })
+  await e.run()
+  const pages = e.out.web.pages
+  const set = pages.find(p => p.includes('출퇴근 기록'))
+  assert.match(set, /출근 52분/)
+  assert.ok(pages.some(p => p.includes('출근 07:40→08:35 55분')))
+  assert.ok(pages.some(p => p.includes('최근 7일 평균 53분 (4번)')))
+  assert.deepEqual(readLog(lib).days['2026-12-16'].e, { depHome: { t: 460, src: 'me', err: 0 }, arrWork: { t: 515, src: 'me', err: 0 } })
 })

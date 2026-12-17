@@ -5,9 +5,10 @@ const { mergeSettings } = require('./config')
 
 // live: 버스·지하철 실시간 도착 1분 공유 (위젯 여러 개가 같이 씀, 1분 지나면 버림. 카카오 경로는 저장하지 않음)
 // apis: 쓸 수 없는 API 표시 (경기 버스 활용신청 안 함 등)
+// commute: 출퇴근 기록 (날짜별 집 출발·회사 도착·회사 출발·집 도착 시각과 기록 방식만, 좌표 없음, 120일)
 // day: 오늘 근무 상태(야근·반차 등)·휴가 기간 (날짜와 상태만, 위치 없음)
 // quota: 오늘 API 호출 횟수(숫자만) · holidays: 특일정보 API 공휴일 목록 · weather: Open-Meteo 예보(30분 재사용)
-const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json', weather: 'weather.json', day: 'day.json', live: 'live.json', apis: 'apis.json' }
+const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json', weather: 'weather.json', day: 'day.json', commute: 'commute.json', live: 'live.json', apis: 'apis.json' }
 // 예전 버전(0.1~0.2)이 남긴 파일: 출퇴근 기록·날씨·공지 임시 저장
 const LEGACY = ['state.json', 'weather-cache.json', 'notice-cache.json']
 
@@ -41,6 +42,9 @@ function createStore (fm, dir) {
     saveApis: d => write(FILES.apis, d),
     loadDay: () => read(FILES.day),
     saveDay: d => write(FILES.day, d),
+    loadCommute: () => read(FILES.commute),
+    saveCommute: d => write(FILES.commute, d),
+    removeCommute: () => remove(FILES.commute),
     resetSettings: () => remove(FILES.settings),
     hasLegacy: () => LEGACY.some(n => fm.fileExists(path(n))),
     removeLegacy: () => LEGACY.forEach(remove)
