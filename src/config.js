@@ -23,7 +23,9 @@ const DEFAULT_SETTINGS = {
   // 근무시간 (출퇴근 시간대·반차·야근 계산 기준). 출근 시간대 = 시작 2시간 전~시작, 퇴근 = 끝~2시간 뒤
   work: { ...DEFAULT_WORK },
   // 출퇴근 시간대에 집·회사가 아닌 곳에 있으면 지금 위치에서 내 경로의 남은 구간으로 계산 (위치는 저장 안 함)
-  liveRoute: true
+  liveRoute: true,
+  // 위젯·앱이 출퇴근 시간대에 본 위치(집·회사·밖)로 출발·도착 시각을 추정해 기록 (좌표는 저장 안 함)
+  logByLocation: true
 }
 
 function cleanPlace (p) {
@@ -53,6 +55,7 @@ function mergeSettings (saved) {
   if (saved.widgetBg === 'glass' || saved.widgetBg === 'default') out.widgetBg = saved.widgetBg
   out.work = cleanWork(saved.work)
   if (typeof saved.liveRoute === 'boolean') out.liveRoute = saved.liveRoute
+  if (typeof saved.logByLocation === 'boolean') out.logByLocation = saved.logByLocation
   return out
 }
 

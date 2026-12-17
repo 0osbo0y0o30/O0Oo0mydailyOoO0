@@ -394,10 +394,10 @@ function parseInput (v) {
  * @param {Array} p.others 나머지 경로(카카오 예상만)
  * @param {boolean} p.mineMissing
  */
-function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather, hereNote }) {
+function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather, hereNote, personal }) {
   const label = DIR_LABEL[dir]
   if (error || !main) {
-    const body = '경로 조회 불가' + (error ? ` (${error})` : '') + (weather ? '\n' + weather : '')
+    const body = '경로 조회 불가' + (error ? ` (${error})` : '') + (personal ? '\n' + personal : '') + (weather ? '\n' + weather : '')
     return { title: `${label} 경로 · ${hm(nowMs)}`, body, ok: false }
   }
   const lines = []

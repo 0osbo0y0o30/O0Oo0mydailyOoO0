@@ -1,6 +1,312 @@
-// My Daily 0.10.4 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.11.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
+  "commute": function (module, exports, require) {
+// 출퇴근 기록과 통계 (순수 모듈 → Node 테스트)
+//
+// 저장하는 것: 날짜별 네 가지 사건(집 출발·회사 도착·회사 출발·집 도착)의 시각(분)과 기록 방식뿐.
+//   방식: 'sc' 단축어(위치 자동화) · 'loc' 위젯·앱이 본 위치로 추정 · 'me' 직접 입력
+//   좌표·이동 경로는 저장하지 않는다. 추정에 쓰는 "마지막으로 본 곳"(집/회사/밖 + 시각)은 오늘 것만 둔다.
+// 카카오 경로 응답은 여기 들어오지 않는다 (내가 실제로 이동한 시각만).
+
+const T = require('./time')
+const D = require('./workday')
+
+const EVENTS = ['depHome', 'arrWork', 'depWork', 'arrHome']
+const EVENT_LABEL = { depHome: '집 출발', arrWork: '회사 도착', depWork: '회사 출발', arrHome: '집 도착' }
+const EVENT_DIR = { depHome: 'toWork', arrWork: 'toWork', depWork: 'toHome', arrHome: 'toHome' }
+const SRC_LABEL = { sc: '단축어', loc: '위치 추정', me: '직접' }
+const RANK = { loc: 1, sc: 2, me: 3 }
+const KEEP_DAYS = 120
+const ERR_MAX = 15 // 추정 오차(분)가 이보다 크면 통계에 넣지 않는다
+const MIN_DUR = 5
+const MAX_DUR = 240
+const WD = ['일', '월', '화', '수', '목', '금', '토']
+
+const pair = dir => dir === 'toWork' ? ['depHome', 'arrWork'] : ['depWork', 'arrHome']
+
+/** 단축어 입력 글자 → 사건 | null ("집 출발", "회사 도착", "depHome" …) */
+function parseEvent (text) {
+  const s = String(text || '').replace(/\s+/g, '').toLowerCase()
+  if (!s) return null
+  for (const k of EVENTS) if (s.includes(k.toLowerCase())) return k
+  if (/집(을)?(출발|떠남|떠날)/.test(s)) return 'depHome'
+  if (/회사(에)?도착/.test(s)) return 'arrWork'
+  if (/회사(를|에서)?(출발|떠남|떠날)/.test(s)) return 'depWork'
+  if (/집(에)?도착/.test(s)) return 'arrHome'
+  return null
+}
+
+/** 저장된 기록 정리: 형식이 이상한 값은 버리고, 오래된 날(120일)과 오늘이 아닌 날의 "마지막으로 본 곳"은 지운다 */
+function cleanLog (raw, todayKey) {
+  const out = { v: 1, days: {} }
+  const days = raw && raw.days && typeof raw.days === 'object' ? raw.days : {}
+  const oldest = T.addDays(todayKey, -(KEEP_DAYS - 1))
+  for (const key of Object.keys(days).sort()) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || key < oldest || key > todayKey) continue
+    const d = days[key] || {}
+    const e = {}
+    for (const k of EVENTS) {
+      const v = d.e && d.e[k]
+      if (v && Number.isFinite(v.t) && v.t >= 0 && v.t < 1440 && RANK[v.src]) {
+        e[k] = { t: Math.round(v.t), src: v.src, err: Number.isFinite(v.err) && v.err > 0 ? Math.round(v.err) : 0 }
+      }
+    }
+    const day = { e }
+    if (key === todayKey && d.seen && ['home', 'work', 'away'].includes(d.seen.w) && Number.isFinite(d.seen.t)) day.seen = { w: d.seen.w, t: d.seen.t }
+    if (Object.keys(e).length || day.seen) out.days[key] = day
+  }
+  return out
+}
+
+/**
+ * 이 시각의 사건을 기록해도 되는지 (출퇴근하는 날, 그 방향 시간대 근처).
+ * 출근 사건: 출근 시간대 2시간 전 ~ 3시간 뒤 / 퇴근 사건: 퇴근 시간대 3시간 전 ~ 5시간 뒤
+ * @returns {string|null} 안 되는 이유
+ */
+function eventSkip (kind, nowMin, plan) {
+  if (!plan.commute) return plan.why || '쉬는 날'
+  const dir = EVENT_DIR[kind]
+  const ok = dir === 'toWork' ? D.inWindow(nowMin, plan, dir, 120, 180) : D.inWindow(nowMin, plan, dir, 180, 300)
+  if (ok) return null
+  const [a, b] = plan.windows[dir]
+  return dir === 'toWork'
+    ? `출근 기록 시간(${D.hhmm(a - 120)}–${D.hhmm(b + 180)}) 밖`
+    : `퇴근 기록 시간(${D.hhmm(a - 180)}–${D.hhmm(b + 300)}) 밖`
+}
+
+/**
+ * 사건 하나 기록. 직접 입력 > 단축어 > 위치 추정 순으로 믿는다 (낮은 쪽이 높은 쪽을 덮지 않음).
+ * - 출발: 같은 방법이면 나중 것(잠깐 나갔다 돌아온 경우), 이미 도착했으면 무시
+ * - 도착: 같은 방법이면 처음 것, 출발보다 이르면 무시
+ * 직접 입력은 항상 그대로 쓴다. 로그를 바꾼다.
+ * @returns {{ changed:boolean, why:string|null }}
+ */
+function record (log, { dateKey, kind, min, src, err = 0 }) {
+  if (!EVENTS.includes(kind) || !RANK[src] || !Number.isFinite(min)) return { changed: false, why: '잘못된 기록' }
+  const day = log.days[dateKey] || (log.days[dateKey] = { e: {} })
+  const ex = day.e[kind]
+  const [dep, arr] = pair(EVENT_DIR[kind])
+  if (src !== 'me') {
+    if (ex && RANK[ex.src] > RANK[src]) return { changed: false, why: `이미 ${SRC_LABEL[ex.src]} 기록이 있어요` }
+    if (kind === dep) {
+      const a = day.e[arr]
+      if (a && a.t <= min) return { changed: false, why: `이미 ${EVENT_LABEL[arr]} 기록이 있어요` }
+    } else {
+      if (ex && RANK[ex.src] === RANK[src]) return { changed: false, why: '처음 도착 시각을 그대로 둬요' }
+      const d = day.e[dep]
+      if (d && d.t > min) return { changed: false, why: `${EVENT_LABEL[dep]}보다 이른 시각이에요` }
+    }
+  }
+  day.e[kind] = { t: Math.round(min), src, err: Math.max(0, Math.round(err)) }
+  return { changed: true, why: null }
+}
+
+/** 사건 지우기 (직접) */
+function remove (log, dateKey, kind) {
+  const day = log.days[dateKey]
+  if (!day || !day.e[kind]) return false
+  delete day.e[kind]
+  return true
+}
+
+/**
+ * 위젯·앱·단축어가 위치를 볼 때마다: 지난번에 본 곳과 달라졌으면 그 사이를 출발·도착으로 추정.
+ * 시각 = 두 번 본 시각의 가운데, 오차 = 그 간격의 절반. 집에서 바로 회사로 넘어갔으면(가운데를 못 봄)
+ * 출발 = 마지막으로 집에서 본 시각, 도착 = 처음 회사에서 본 시각, 오차 = 간격 전체 → 통계에는 안 들어감.
+ * @param {object} p { dateKey, nowMin, where:'home'|'work'|'away'|null, plan }
+ * @returns {string[]} 기록된 사건
+ */
+function observe (log, { dateKey, nowMin, where, plan }) {
+  if (!where || !plan || !plan.commute) return []
+  const day = log.days[dateKey] || (log.days[dateKey] = { e: {} })
+  const prev = day.seen
+  day.seen = { w: where, t: nowMin }
+  if (!prev || prev.w === where || nowMin <= prev.t) return []
+  const gap = nowMin - prev.t
+  const morning = nowMin < (plan.start + plan.end) / 2
+  const [from, to] = morning ? ['home', 'work'] : ['work', 'home']
+  const [dep, arr] = morning ? ['depHome', 'arrWork'] : ['depWork', 'arrHome']
+  const out = []
+  const put = (kind, min, err) => {
+    if (eventSkip(kind, min, plan)) return
+    if (record(log, { dateKey, kind, min, src: 'loc', err }).changed) out.push(kind)
+  }
+  if (prev.w === from && where === to) {
+    put(dep, prev.t, gap)
+    put(arr, nowMin, gap)
+  } else if (prev.w === from) put(dep, prev.t + Math.round(gap / 2), Math.ceil(gap / 2))
+  else if (where === to) put(arr, prev.t + Math.round(gap / 2), Math.ceil(gap / 2))
+  return out
+}
+
+/** 하루 한 방향의 소요시간 { dep, arr, dur, est, ok } | null. ok: 통계에 넣을 만큼 정확한지 */
+function tripOf (day, dir) {
+  if (!day) return null
+  const [a, b] = pair(dir)
+  const d = day.e[a]
+  const r = day.e[b]
+  if (!d || !r || r.t <= d.t) return null
+  const dur = r.t - d.t
+  const est = d.src === 'loc' || r.src === 'loc'
+  return { dep: d.t, arr: r.t, dur, est, ok: dur >= MIN_DUR && dur <= MAX_DUR && Math.max(d.err, r.err) <= ERR_MAX }
+}
+
+const mean = a => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null
+function median (a) {
+  const s = [...a].sort((x, y) => x - y)
+  const n = s.length
+  return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : null
+}
+
+/**
+ * 한 방향 통계 (최근 30일).
+ * 튀는 날: 4번 이상 기록이 있을 때, 가운데 값에서 max(15분, 30%) 넘게 벗어난 날 → 평균에서 뺀다
+ * @returns {{ n, avg7, n7, avg30, dep, arr, byWd:[{wd,label,avg,n}], outliers:[{date,dur}], recent:[{date,dur,est,out}] }}
+ */
+function stats (log, todayKey, dir) {
+  const from = T.addDays(todayKey, -29)
+  const from7 = T.addDays(todayKey, -6)
+  const all = []
+  for (const key of Object.keys(log.days).sort()) {
+    if (key < from || key > todayKey) continue
+    const t = tripOf(log.days[key], dir)
+    if (t && t.ok) all.push({ date: key, ...t })
+  }
+  const med = median(all.map(x => x.dur))
+  const band = med == null ? 0 : Math.max(15, Math.round(med * 0.3))
+  for (const x of all) x.out = all.length >= 4 && Math.abs(x.dur - med) > band
+  const normal = all.filter(x => !x.out)
+  const last7 = normal.filter(x => x.date >= from7)
+  const byWd = []
+  for (const wd of [1, 2, 3, 4, 5, 6, 0]) {
+    const xs = normal.filter(x => T.weekdayOf(x.date) === wd)
+    if (xs.length) byWd.push({ wd, label: WD[wd], avg: mean(xs.map(x => x.dur)), n: xs.length })
+  }
+  return {
+    n: normal.length,
+    avg7: mean(last7.map(x => x.dur)),
+    n7: last7.length,
+    avg30: mean(normal.map(x => x.dur)),
+    dep: mean(normal.map(x => x.dep)),
+    arr: mean(normal.map(x => x.arr)),
+    byWd,
+    outliers: all.filter(x => x.out).map(x => ({ date: x.date, dur: x.dur })),
+    recent: all.slice(-5).reverse().map(x => ({ date: x.date, dur: x.dur, est: x.est, out: x.out }))
+  }
+}
+
+/** 권장 출발 등에 쓸 내 평균 소요시간(분): 튀는 날 뺀 30일 기록이 3번 이상일 때만, 아니면 null */
+function personalMinutes (log, todayKey, dir) {
+  const s = stats(log, todayKey, dir)
+  return s.n >= 3 ? s.avg30 : null
+}
+
+/**
+ * 경로 조회가 안 될 때 알림·앱에 넣을 한 줄 (개인 통계 추정). 기록이 모자라면 null.
+ * 출근: 업무 시작에 맞춰 출발 시각 / 퇴근: 지금 출발하면 도착 시각
+ */
+function personalLine (log, todayKey, dir, plan, nowMin) {
+  const m = personalMinutes(log, todayKey, dir)
+  if (m == null) return null
+  if (dir === 'toWork' && plan && nowMin < plan.start) {
+    return `내 기록 평균 ${m}분 → ${D.hhmm(plan.start)} 도착하려면 ${D.hhmm(plan.start - m)} 출발 (개인 통계 추정)`
+  }
+  return `내 기록 평균 ${m}분 → 지금 출발하면 ${D.hhmm(nowMin + m)} 도착 (개인 통계 추정)`
+}
+
+const evText = v => v ? `${D.hhmm(v.t)}${v.err ? ` (±${v.err}분)` : ''}` : '–'
+
+/** 사건 한 줄: "07:42 · 단축어" / "없음" */
+function eventText (v) {
+  return v ? `${evText(v)} · ${SRC_LABEL[v.src]}` : '없음'
+}
+
+/** 하루 요약 한 줄: "출근 07:42→08:39 57분 · 퇴근 18:05→" / null */
+function dayText (log, dateKey) {
+  const day = log.days[dateKey]
+  if (!day) return null
+  const parts = []
+  for (const dir of ['toWork', 'toHome']) {
+    const [a, b] = pair(dir)
+    const d = day.e[a]
+    const r = day.e[b]
+    if (!d && !r) continue
+    const t = tripOf(day, dir)
+    parts.push(`${dir === 'toWork' ? '출근' : '퇴근'} ${d ? D.hhmm(d.t) : '?'}→${r ? D.hhmm(r.t) : ''}${t ? ` ${t.dur}분${t.est ? ' 추정' : ''}` : ''}`)
+  }
+  return parts.length ? parts.join(' · ') : null
+}
+
+/** 짧은 요약 (설정 값 칸): "출근 57분 · 퇴근 18:05 출발" / null */
+function dayShort (log, dateKey) {
+  const day = log.days[dateKey]
+  if (!day) return null
+  const parts = []
+  for (const dir of ['toWork', 'toHome']) {
+    const [a, b] = pair(dir)
+    const name = dir === 'toWork' ? '출근' : '퇴근'
+    const t = tripOf(day, dir)
+    if (t) parts.push(`${name} ${t.dur}분`)
+    else if (day.e[a]) parts.push(`${name} ${D.hhmm(day.e[a].t)} 출발`)
+    else if (day.e[b]) parts.push(`${name} ${D.hhmm(day.e[b].t)} 도착`)
+  }
+  return parts.length ? parts.join(' · ') : null
+}
+
+/** 통계 화면 글 (여러 줄) */
+function statsText (log, todayKey) {
+  const lines = []
+  for (const dir of ['toWork', 'toHome']) {
+    const s = stats(log, todayKey, dir)
+    const name = dir === 'toWork' ? '출근' : '퇴근'
+    lines.push(`[${name}]`)
+    if (!s.n && !s.outliers.length) { lines.push('아직 기록이 없어요'); lines.push(''); continue }
+    lines.push(`최근 7일 평균 ${s.avg7 != null ? s.avg7 + '분' : '–'} (${s.n7}번) · 30일 평균 ${s.avg30 != null ? s.avg30 + '분' : '–'} (${s.n}번)`)
+    if (s.dep != null) lines.push(`보통 ${D.hhmm(s.dep)} 출발 · ${D.hhmm(s.arr)} 도착`)
+    if (s.byWd.length) lines.push('요일별: ' + s.byWd.map(w => `${w.label} ${w.avg}분`).join(' · '))
+    if (s.outliers.length) lines.push('튀는 날(평균에서 뺌): ' + s.outliers.map(o => `${+o.date.slice(5, 7)}/${+o.date.slice(8)} ${o.dur}분`).join(' · '))
+    lines.push('')
+  }
+  lines.push('추정 = 위젯·앱이 본 위치로 짐작한 시각')
+  lines.push('오차 15분 넘는 추정·5분 미만·4시간 넘는 기록은 빼요')
+  return lines.join('\n').trim()
+}
+
+/** 지난 날짜 입력: '12-16' → 올해(오늘보다 뒤면 작년) 'YYYY-MM-DD' | null */
+function parsePastDate (text, todayKey) {
+  let k = D.parseDateInput(text, todayKey)
+  if (!k) return null
+  while (k > todayKey) k = `${+k.slice(0, 4) - 1}${k.slice(4)}`
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(k) || T.addDays(k, 0) !== k) return null
+  return k < T.addDays(todayKey, -(KEEP_DAYS - 1)) ? null : k
+}
+
+module.exports = {
+  EVENTS,
+  EVENT_LABEL,
+  EVENT_DIR,
+  SRC_LABEL,
+  ERR_MAX,
+  KEEP_DAYS,
+  parseEvent,
+  cleanLog,
+  eventSkip,
+  record,
+  remove,
+  observe,
+  tripOf,
+  stats,
+  personalMinutes,
+  personalLine,
+  eventText,
+  dayText,
+  dayShort,
+  statsText,
+  parsePastDate
+}
+
+  },
   "config": function (module, exports, require) {
 // 설정 기본값과 검증 (순수 모듈). 키는 여기 두지 않는다 (secrets.js / Keychain).
 // 설정은 이 아이폰의 로컬 파일에만 저장된다 (집·회사 위치·경로는 저장소에 올리지 않음).
@@ -27,7 +333,9 @@ const DEFAULT_SETTINGS = {
   // 근무시간 (출퇴근 시간대·반차·야근 계산 기준). 출근 시간대 = 시작 2시간 전~시작, 퇴근 = 끝~2시간 뒤
   work: { ...DEFAULT_WORK },
   // 출퇴근 시간대에 집·회사가 아닌 곳에 있으면 지금 위치에서 내 경로의 남은 구간으로 계산 (위치는 저장 안 함)
-  liveRoute: true
+  liveRoute: true,
+  // 위젯·앱이 출퇴근 시간대에 본 위치(집·회사·밖)로 출발·도착 시각을 추정해 기록 (좌표는 저장 안 함)
+  logByLocation: true
 }
 
 function cleanPlace (p) {
@@ -57,6 +365,7 @@ function mergeSettings (saved) {
   if (saved.widgetBg === 'glass' || saved.widgetBg === 'default') out.widgetBg = saved.widgetBg
   out.work = cleanWork(saved.work)
   if (typeof saved.liveRoute === 'boolean') out.liveRoute = saved.liveRoute
+  if (typeof saved.logByLocation === 'boolean') out.logByLocation = saved.logByLocation
   return out
 }
 
@@ -809,6 +1118,7 @@ module.exports = { skipReasonOf, HOLIDAYS, COVERED_YEARS, holidayName, isYearCov
 //                    Parameter 필수: "출근" / "퇴근" / "자동"(위치·근무시간으로 판단), "force" 를 더하면 쉬는 날에도
 //                    재택·연차·쉬는 날엔 안 보내고, 반차·야근이면 바뀐 시간대 밖의 알림은 건너뛴다
 //                    (Parameter 가 비어 있으면 앱 실행과 구분할 수 없어 앱 화면이 열린다)
+//   단축어 출퇴근 기록 → Parameter "집 출발" / "회사 도착" / "회사 출발" / "집 도착" (위치 자동화용). 시각만 기록, 알림 없음
 //   위젯           → 그 방향의 "내 경로" 하나 (위젯 Parameter 에 "출근"/"퇴근" 고정 가능), 큰 위젯은 날씨 2줄 추가
 //   공유 시트       → 지도 앱 장소 링크를 집·회사로 저장
 //   앱             → 날씨(어제 비교·우산·옷차림), 경로 비교(내 경로·추천·최단), 내 경로 지정, 설정
@@ -826,6 +1136,7 @@ const { skipReasonOf } = require('./holidays')
 const { seoulDateKey, seoulMinutesOfDay } = require('./time')
 const D = require('./workday')
 const Sec = require('./secrets')
+const C = require('./commute')
 
 // 단축어 실행은 시간·메모리 제한이 있으므로 요청마다 짧게 (카카오 1번 + 실시간 동시 → 약 15초 안)
 const SHORTCUT_TIMEOUT_S = 7
@@ -853,7 +1164,54 @@ async function weatherLine (store, settings, dir, timeoutS) {
 }
 
 /** 경로 조회 → 알림. 방향마다 같은 identifier 라 새 알림이 이전 알림을 바꿔 쓴다 */
-async function sendRouteAlert (store, dir, timeoutS = 12, origin = null) {
+/** 출퇴근 기록 불러오기 (정리해서) */
+function loadLog (store, now = new Date()) {
+  return C.cleanLog(store.loadCommute ? store.loadCommute() : null, seoulDateKey(now))
+}
+
+/**
+ * 위치를 본 김에 출발·도착 추정 기록 (설정에서 끌 수 있음). 좌표는 넘기지 않고 집·회사·밖만.
+ * 실패해도 화면·알림에는 영향 없음
+ */
+function observeWhere (store, settings, sit, now = new Date()) {
+  try {
+    if (!sit || !sit.where || !settings.logByLocation || !store.saveCommute) return
+    const log = loadLog(store, now)
+    C.observe(log, { dateKey: seoulDateKey(now), nowMin: sit.nowMin, where: sit.where, plan: sit.plan })
+    store.saveCommute(log)
+  } catch (e) { /* 기록 실패는 조용히 */ }
+}
+
+/** 경로 조회가 안 될 때 덧붙일 개인 통계 한 줄 (기록이 모자라면 null) */
+function personalLine (store, dir, plan, now = new Date()) {
+  try {
+    return C.personalLine(loadLog(store, now), seoulDateKey(now), dir, plan, seoulMinutesOfDay(now))
+  } catch (e) { return null }
+}
+
+/**
+ * 단축어(위치 자동화)로 받은 출퇴근 사건 기록 → 단축어 결과 글
+ * 쉬는 날·재택·시간대 밖이면 기록하지 않는다 ("force" 를 붙이면 시간대와 상관없이)
+ */
+async function recordShortcutEvent (store, kind, force) {
+  const now = new Date()
+  const sit = await F.situation({ store, settings: store.loadSettings(), now, allowLocation: false })
+  const label = C.EVENT_LABEL[kind]
+  if (!force) {
+    const why = C.eventSkip(kind, sit.nowMin, sit.plan)
+    if (why) return `${label}: 오늘은 ${ira(why)} 기록하지 않았어요`
+  }
+  const key = seoulDateKey(now)
+  const log = loadLog(store, now)
+  const r = C.record(log, { dateKey: key, kind, min: sit.nowMin, src: 'sc' })
+  if (!r.changed) return `${label}: ${r.why}`
+  store.saveCommute(log)
+  const trip = C.tripOf(log.days[key], C.EVENT_DIR[kind])
+  const avg = C.personalMinutes(log, key, C.EVENT_DIR[kind])
+  return `${label} ${D.hhmm(sit.nowMin)} 기록` + (trip && /^arr/.test(kind) ? ` · ${trip.dur}분 걸림` + (avg != null ? ` (평균 ${avg}분)` : '') : '')
+}
+
+async function sendRouteAlert (store, dir, timeoutS = 12, origin = null, plan = null) {
   const settings = store.loadSettings()
   // 경로와 날씨를 동시에 (날씨는 캐시가 있으면 네트워크 없이)
   const [res, weather] = await Promise.all([
@@ -869,7 +1227,8 @@ async function sendRouteAlert (store, dir, timeoutS = 12, origin = null) {
     others: res.list.slice(1),
     mineMissing: res.mineMissing,
     fromHere: res.fromHere,
-    hereNote: res.hereNote
+    hereNote: res.hereNote,
+    personal: res.ok ? null : personalLine(store, dir, plan)
   })
   await notify(dir, msg.title, msg.body)
   return msg
@@ -891,6 +1250,7 @@ async function widgetView (store, fixedDir, family) {
   const settings = store.loadSettings()
   // 오늘 근무 상태 + (출퇴근 시간대면) 지금 위치 → 방향·지금 위치에서 계산할지
   const sit = await F.situation({ store, settings, dir: fixedDir, timeoutS: 4 }).catch(() => null)
+  observeWhere(store, settings, sit)
   const dir = (sit && sit.dir) || fixedDir || R.dirOf(Date.now())
   const origin = sit ? sit.origin : null
   const v = { dir, message: null, mine: null, fetchedAt: Date.now(), weather: null, landingURL: null, kakaoURL: null, tap: settings.widgetTap, widgetBg: settings.widgetBg, fromHere: false, hereNote: null, dayLabel: sit ? sit.plan.label : null, plan: sit ? sit.plan : null }
@@ -980,7 +1340,15 @@ async function run (ctx) {
     await runApp({
       ...env,
       // 오늘 근무 상태 + (출퇴근 시간대면) 지금 위치 (위치는 1분 동안만 메모리에서 다시 씀)
-      situation: (d, allowLocation = true) => F.situation({ store, settings: store.loadSettings(), dir: d, allowLocation, memo: locMemo }),
+      situation: async (d, allowLocation = true) => {
+        const settings = store.loadSettings()
+        const sit = await F.situation({ store, settings, dir: d, allowLocation, memo: locMemo })
+        observeWhere(store, settings, sit)
+        return sit
+      },
+      log: () => loadLog(store),
+      saveLog: l => store.saveCommute(l),
+      clearLog: () => store.removeCommute(),
       weather: async () => {
         const settings = store.loadSettings()
         let point = null
@@ -999,8 +1367,16 @@ async function run (ctx) {
 
   // 단축어·자동화·Siri — 화면(알림창 등)을 절대 띄우지 않고, 짧게 끝내고, 오류도 알림으로
   try {
+    // 위치 자동화의 출퇴근 사건 ("집 출발" 등) → 기록만 하고 끝 (알림 없음)
+    const ev = C.parseEvent(shortcutText())
+    if (ev) {
+      Script.setShortcutOutput(await recordShortcutEvent(store, ev, input.force))
+      return
+    }
     // 오늘 근무 상태(쉬는 날·재택·연차·반차·야근) + 출퇴근 시간대면 지금 위치 (공휴일은 받아 둔 목록, 네트워크 없이)
-    const sit = await F.situation({ store, settings: store.loadSettings(), dir: input.dir, timeoutS: 4 })
+    const settings = store.loadSettings()
+    const sit = await F.situation({ store, settings, dir: input.dir, timeoutS: 4 })
+    observeWhere(store, settings, sit)
     dir = sit.dir
     if (!input.force) {
       const why = D.shortcutSkip(sit.nowMin, sit.plan, input.dir)
@@ -1012,7 +1388,7 @@ async function run (ctx) {
         return
       }
     }
-    const msg = await sendRouteAlert(store, dir, SHORTCUT_TIMEOUT_S, sit.origin)
+    const msg = await sendRouteAlert(store, dir, SHORTCUT_TIMEOUT_S, sit.origin, sit.plan)
     Script.setShortcutOutput(msg.title + '\n' + msg.body)
   } catch (e) {
     const m = 'My Daily 실행 오류 (' + Sec.safeMessage(e).replace(/^Error:\s*/, '') + ')'
@@ -1532,10 +1908,10 @@ function parseInput (v) {
  * @param {Array} p.others 나머지 경로(카카오 예상만)
  * @param {boolean} p.mineMissing
  */
-function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather, hereNote }) {
+function buildMessage ({ dir, nowMs, error, main, others, mineMissing, weather, hereNote, personal }) {
   const label = DIR_LABEL[dir]
   if (error || !main) {
-    const body = '경로 조회 불가' + (error ? ` (${error})` : '') + (weather ? '\n' + weather : '')
+    const body = '경로 조회 불가' + (error ? ` (${error})` : '') + (personal ? '\n' + personal : '') + (weather ? '\n' + weather : '')
     return { title: `${label} 경로 · ${hm(nowMs)}`, body, ok: false }
   }
   const lines = []
@@ -1677,9 +2053,10 @@ const { mergeSettings } = require('./config')
 
 // live: 버스·지하철 실시간 도착 1분 공유 (위젯 여러 개가 같이 씀, 1분 지나면 버림. 카카오 경로는 저장하지 않음)
 // apis: 쓸 수 없는 API 표시 (경기 버스 활용신청 안 함 등)
+// commute: 출퇴근 기록 (날짜별 집 출발·회사 도착·회사 출발·집 도착 시각과 기록 방식만, 좌표 없음, 120일)
 // day: 오늘 근무 상태(야근·반차 등)·휴가 기간 (날짜와 상태만, 위치 없음)
 // quota: 오늘 API 호출 횟수(숫자만) · holidays: 특일정보 API 공휴일 목록 · weather: Open-Meteo 예보(30분 재사용)
-const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json', weather: 'weather.json', day: 'day.json', live: 'live.json', apis: 'apis.json' }
+const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json', weather: 'weather.json', day: 'day.json', commute: 'commute.json', live: 'live.json', apis: 'apis.json' }
 // 예전 버전(0.1~0.2)이 남긴 파일: 출퇴근 기록·날씨·공지 임시 저장
 const LEGACY = ['state.json', 'weather-cache.json', 'notice-cache.json']
 
@@ -1713,6 +2090,9 @@ function createStore (fm, dir) {
     saveApis: d => write(FILES.apis, d),
     loadDay: () => read(FILES.day),
     saveDay: d => write(FILES.day, d),
+    loadCommute: () => read(FILES.commute),
+    saveCommute: d => write(FILES.commute, d),
+    removeCommute: () => remove(FILES.commute),
     resetSettings: () => remove(FILES.settings),
     hasLegacy: () => LEGACY.some(n => fm.fileExists(path(n))),
     removeLegacy: () => LEGACY.forEach(remove)
@@ -2413,8 +2793,9 @@ const R = require('../route')
 const W = require('../weather')
 const { kakaoRouteURL } = require('../placeLink')
 const { updateStatusText } = require('../status')
-const { formatTime, seoulDateKey } = require('../time')
+const { formatTime, seoulDateKey, seoulMinutesOfDay, addDays, parseHHMM } = require('../time')
 const D = require('../workday')
+const C = require('../commute')
 
 const DOCS = 'https://github.com/0osbo0y0o30/O0Oo0mydailyOoO0/blob/main/docs/'
 const PLACE_LABEL = { home: '집', work: '회사' }
@@ -2883,6 +3264,16 @@ function renderSettings (env, table, state, s, run) {
   })
 
   K.space(table)
+  K.header(table, '출퇴근 기록', '단축어·위치로 자동 · 좌표는 저장 안 함')
+  const ls = logSummary(env)
+  K.kv(table, '오늘', ls.short || '없음', { note: ls.today || '누르면 보기·고치기 (지난 날도)', onSelect: run(() => logMenu(env)) })
+  K.kv(table, '통계', ls.avg || '기록 모으는 중', { note: '최근 30일 평균 · 요일별 · 튀는 날 빼고', onSelect: run(() => statsMenu(env)) })
+  K.kv(table, '위치로 자동 추정', s.logByLocation ? '켜짐' : '꺼짐', {
+    note: '위젯·앱이 출퇴근 시간대에 본 집·회사·밖으로 시각 짐작',
+    onSelect: run(async () => { const n = env.settings(); n.logByLocation = !n.logByLocation; env.saveSettings(n) })
+  })
+
+  K.space(table)
   K.header(table, 'API 키')
   for (const n of KEY_ORDER) {
     const has = Sec.has(n)
@@ -3003,6 +3394,87 @@ async function dayMenu (env) {
   return true
 }
 
+// ── 출퇴근 기록 ──
+
+const logOf = env => env.log ? env.log() : C.cleanLog(env.store.loadCommute ? env.store.loadCommute() : null, seoulDateKey(new Date()))
+const saveLog = (env, l) => env.saveLog ? env.saveLog(l) : env.store.saveCommute(l)
+const shortDate = k => `${+k.slice(5, 7)}/${+k.slice(8)}`
+
+/**
+ * 출퇴근 기록 보기·고치기. 오늘(또는 고른 날)의 네 사건을 지금 시각·직접 입력으로 바꾸거나 지운다.
+ * @returns {Promise<boolean>} 바뀌었는지
+ */
+async function logMenu (env, dateKey = null) {
+  const ui = U(env)
+  const today = seoulDateKey(new Date())
+  const key = dateKey || today
+  let changed = false
+  for (;;) {
+    const log = logOf(env)
+    const day = log.days[key] || { e: {} }
+    const opts = C.EVENTS.map(k => `${C.EVENT_LABEL[k]}  ${C.eventText(day.e[k])}`)
+    opts.push(key === today ? '다른 날 기록 보기·고치기' : '오늘로 돌아가기')
+    const msg = (C.dayText(log, key) || '기록 없음') + '\n단축어 > 직접 고친 값 > 위치 추정 순으로 믿어요'
+    const i = await ui.choose(`출퇴근 기록 · ${key === today ? '오늘' : shortDate(key)}`, opts, msg)
+    if (i < 0) return changed
+    if (i === 4) {
+      if (key !== today) return (await logMenu(env, today)) || changed
+      const k = C.parsePastDate(await ui.ask('어느 날', '예: 12-16 (최근 120일)', shortDate(addDays(today, -1)).replace('/', '-')), today)
+      if (!k) { await ui.notice('날짜를 12-16 처럼 넣어 주세요 (최근 120일)'); continue }
+      return (await logMenu(env, k)) || changed
+    }
+    const kind = C.EVENTS[i]
+    const cur = day.e[kind]
+    const sub = [key === today ? '지금 시각으로' : null, '시각 입력', cur ? '지우기' : null].filter(Boolean)
+    const j = await ui.choose(C.EVENT_LABEL[kind], sub, cur ? `지금: ${C.eventText(cur)}` : '기록 없음')
+    if (j < 0) continue
+    const what = sub[j]
+    if (what === '지우기') {
+      C.remove(log, key, kind)
+    } else {
+      let min
+      if (what === '지금 시각으로') min = seoulMinutesOfDay(new Date())
+      else {
+        const t = await ui.ask(`${C.EVENT_LABEL[kind]} 시각`, '예: 07:42', cur ? D.hhmm(cur.t) : '')
+        if (t == null) continue
+        min = parseHHMM(t)
+        if (min == null || min >= 1440) { await ui.notice('시각을 07:42 처럼 넣어 주세요'); continue }
+      }
+      C.record(log, { dateKey: key, kind, min, src: 'me' })
+      const e = log.days[key].e
+      const [a, b] = C.EVENT_DIR[kind] === 'toWork' ? ['depHome', 'arrWork'] : ['depWork', 'arrHome']
+      if (e[a] && e[b] && e[b].t <= e[a].t) await ui.notice('도착이 출발보다 이르거나 같아서 소요시간은 계산하지 않아요')
+    }
+    saveLog(env, log)
+    changed = true
+  }
+}
+
+/** 통계 보기 (최근 30일, 튀는 날 뺌) */
+async function statsMenu (env) {
+  const ui = U(env)
+  const today = seoulDateKey(new Date())
+  const i = await ui.choose('출퇴근 통계 · 최근 30일', ['확인', '기록 모두 지우기'], C.statsText(logOf(env), today))
+  if (i !== 1) return false
+  if (!await ui.confirm('기록 모두 지우기', '출퇴근 기록과 통계를 모두 지워요. 되돌릴 수 없어요.', '지우기', true)) return false
+  if (env.clearLog) env.clearLog(); else env.store.removeCommute()
+  return true
+}
+
+/** 설정·홈에 보여 줄 한 줄 요약 */
+function logSummary (env) {
+  const today = seoulDateKey(new Date())
+  const log = logOf(env)
+  const w = C.stats(log, today, 'toWork')
+  const h = C.stats(log, today, 'toHome')
+  const avg = (name, s) => s.avg30 != null ? `${name} ${s.avg30}분` : null
+  return {
+    today: C.dayText(log, today),
+    short: C.dayShort(log, today),
+    avg: [avg('출근', w), avg('퇴근', h)].filter(Boolean).join(' · ') || null
+  }
+}
+
 /** 근무시간·점심시간 바꾸기 ('hours' | 'lunch') */
 async function workMenu (env, which) {
   const ui = U(env)
@@ -3036,16 +3508,24 @@ function homeActions (env) {
       }
       // 출퇴근 시간대에 이동 중이면 지금 위치에서 (위치는 이번 실행에서만, 1분 동안 다시 씀)
       const sit = env.situation ? await env.situation(state.dir).catch(() => null) : null
-      return F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all', origin: sit ? sit.origin : null })
+      const res = await F.evaluate({ store: env.store, settings: s, dir: state.dir, detail: 'all', origin: sit ? sit.origin : null })
+      // 경로를 못 받으면 내 기록 평균으로 (개인 통계 추정 표시)
+      if (!res.ok) {
+        try { res.personal = C.personalLine(logOf(env), seoulDateKey(new Date()), state.dir, sit ? sit.plan : null, seoulMinutesOfDay(new Date())) } catch (e) { /* 없음 */ }
+      }
+      return res
     },
     // 오늘 근무 상태 한 줄 { label, detail }
     async today () {
       const sit = env.situation ? await env.situation(null, false).catch(() => null) : null
       if (!sit) return null
-      return { label: sit.plan.label || '평소 근무', detail: D.windowText(sit.plan) }
+      const rec = logSummary(env).today
+      return { label: sit.plan.label || '평소 근무', detail: D.windowText(sit.plan), rec: rec ? '오늘 ' + rec : null }
     },
     day: () => dayMenu(env),
     work: which => workMenu(env, which),
+    log: () => logMenu(env),
+    stats: () => statsMenu(env),
     weather: () => env.weather ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })) : Promise.resolve({ ok: false, error: '날씨 없음' }),
     choice: (state, i) => state.result && state.result.list[i] ? choiceMenu(env, state, state.result.list[i]) : false,
     bus: (state, i) => busLegMenu(env, state, i),
@@ -3072,6 +3552,8 @@ function homeActions (env) {
         appView: s.appView,
         work: s.work,
         liveRoute: s.liveRoute,
+        logByLocation: s.logByLocation,
+        log: logSummary(env),
         version: (ctx.code && ctx.code.version) || '–',
         update: st,
         loader: (ctx.loader && ctx.loader.version) || '–',
@@ -3093,6 +3575,7 @@ function homeActions (env) {
       if (what === 'view') n.appView = n.appView === 'list' ? 'html' : 'list'
       if (what === 'live') n.liveRoute = !n.liveRoute
       if (what === 'bg') n.widgetBg = n.widgetBg === 'glass' ? 'default' : 'glass'
+      if (what === 'logloc') n.logByLocation = !n.logByLocation
       env.saveSettings(n)
     },
     docs: () => Safari.open(DOCS + 'setup-03-shortcuts.md'),
@@ -3354,6 +3837,11 @@ function settingsBody (info) {
       row('work:lunch', '점심시간', `${info.work.lunchStart}–${info.work.lunchEnd}`, '', '반차 계산에 써요'),
       row('tog:live', '이동 중엔 지금 위치에서', info.liveRoute ? '켜짐' : '꺼짐', '', '출퇴근 중 집·회사 밖일 때 · 위치 저장 안 함')
     ], '출퇴근 시간대 기준') : '',
+    info.log ? card('출퇴근 기록', [
+      row('log', '오늘', info.log.short || '없음', '', info.log.today || '누르면 보기·고치기 (지난 날도)'),
+      row('stats', '통계', info.log.avg || '기록 모으는 중', '', '최근 30일 평균 · 요일별 · 튀는 날 빼고'),
+      row('tog:logloc', '위치로 자동 추정', info.logByLocation ? '켜짐' : '꺼짐', '', '출퇴근 시간대에 본 집·회사·밖으로 짐작')
+    ], '좌표는 저장 안 함') : '',
     card('API 키', info.keys.map(k => row('key:' + k.name, k.label, k.has ? '저장됨' : '없음', k.has ? 'ok' : 'danger', k.use)), '값은 보여 주지 않아요'),
     card('알림', [row('tog:skip', '주말·공휴일엔 알림 안 보냄', info.skipHolidays ? '켜짐' : '꺼짐', '', '자동 실행일 때만'), row('docs', '출퇴근 시간 자동 알림 만들기', '안내', '', '단축어 설정 문서')]),
     card('위젯', [
@@ -3379,13 +3867,16 @@ function homeBody (state, settings, nowMs) {
   parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
 <span class="ib" data-a="refresh" aria-label="새로고침">${ICON.refresh}</span><span class="ib" data-a="settings" aria-label="설정">${ICON.gear}</span></div>`)
   // 오늘 근무 상태 (누르면 야근·반차 등 고르기)
-  if (state.today) parts.push(`<div class="today" data-a="day"><div class="sp"><span class="tiny">오늘 근무</span> <b>${esc(state.today.label)}</b><div class="tiny">${esc(state.today.detail)}</div></div>${ICON.chevron}</div>`)
+  if (state.today) parts.push(`<div class="today" data-a="day"><div class="sp"><span class="tiny">오늘 근무</span> <b>${esc(state.today.label)}</b><div class="tiny">${esc(state.today.detail)}</div>${state.today.rec ? `<div class="tiny">${esc(state.today.rec)}</div>` : ''}</div>${ICON.chevron}</div>`)
   const routes = []
   const fromHere = res && res.fromHere && !state.loading
   const ends = state.dir === 'toWork' ? (fromHere ? '지금 위치 → 회사' : '집 → 회사') : (fromHere ? '지금 위치 → 집' : '회사 → 집')
   routes.push(`<div class="h" style="margin:2px 4px 8px">${ends}<small>${res && res.fetchedAt && !state.loading ? hm(res.fetchedAt) + ' 조회' : ''}</small></div>`)
   if (state.loading) routes.push('<div class="msg sub">경로 조회 중…</div>')
-  else if (res && !res.ok) routes.push(`<div class="msg danger">경로 조회 불가 (${esc(res.error)})</div>`)
+  else if (res && !res.ok) {
+    routes.push(`<div class="msg danger">경로 조회 불가 (${esc(res.error)})</div>`)
+    if (res.personal) routes.push(`<div class="msg caution">${esc(res.personal)}</div>`)
+  }
   else if (res) {
     if (res.hereNote) routes.push(`<div class="msg caution">${esc(res.hereNote)}</div>`)
     if (res.mineMissing) routes.push('<div class="msg caution">이번 조회에서 내 경로를 못 찾았어요 (카카오 경로 목록에 없음)</div>')
@@ -3509,6 +4000,7 @@ async function runHome (env, act, dir, section) {
       else if (name === 'key') await act.key(arg)
       else if (name === 'tog') act.toggle(arg)
       else if (name === 'docs') act.docs()
+      else if (name === 'log') { if (await act.log()) await today() } else if (name === 'stats') await act.stats()
       else if (name === 'legacy') await act.legacy()
       else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await loadRoute()
       else if (name === 'choice') { if (await act.choice(state, Number(arg))) await reloadAll() } else if (name === 'bus') { const k = act.routeKey(); await act.bus(state, Number(arg)); if (act.routeKey() !== k) await loadRoute() }

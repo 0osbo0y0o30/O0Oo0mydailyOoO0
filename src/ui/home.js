@@ -218,6 +218,11 @@ function settingsBody (info) {
       row('work:lunch', '점심시간', `${info.work.lunchStart}–${info.work.lunchEnd}`, '', '반차 계산에 써요'),
       row('tog:live', '이동 중엔 지금 위치에서', info.liveRoute ? '켜짐' : '꺼짐', '', '출퇴근 중 집·회사 밖일 때 · 위치 저장 안 함')
     ], '출퇴근 시간대 기준') : '',
+    info.log ? card('출퇴근 기록', [
+      row('log', '오늘', info.log.short || '없음', '', info.log.today || '누르면 보기·고치기 (지난 날도)'),
+      row('stats', '통계', info.log.avg || '기록 모으는 중', '', '최근 30일 평균 · 요일별 · 튀는 날 빼고'),
+      row('tog:logloc', '위치로 자동 추정', info.logByLocation ? '켜짐' : '꺼짐', '', '출퇴근 시간대에 본 집·회사·밖으로 짐작')
+    ], '좌표는 저장 안 함') : '',
     card('API 키', info.keys.map(k => row('key:' + k.name, k.label, k.has ? '저장됨' : '없음', k.has ? 'ok' : 'danger', k.use)), '값은 보여 주지 않아요'),
     card('알림', [row('tog:skip', '주말·공휴일엔 알림 안 보냄', info.skipHolidays ? '켜짐' : '꺼짐', '', '자동 실행일 때만'), row('docs', '출퇴근 시간 자동 알림 만들기', '안내', '', '단축어 설정 문서')]),
     card('위젯', [
@@ -243,13 +248,16 @@ function homeBody (state, settings, nowMs) {
   parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
 <span class="ib" data-a="refresh" aria-label="새로고침">${ICON.refresh}</span><span class="ib" data-a="settings" aria-label="설정">${ICON.gear}</span></div>`)
   // 오늘 근무 상태 (누르면 야근·반차 등 고르기)
-  if (state.today) parts.push(`<div class="today" data-a="day"><div class="sp"><span class="tiny">오늘 근무</span> <b>${esc(state.today.label)}</b><div class="tiny">${esc(state.today.detail)}</div></div>${ICON.chevron}</div>`)
+  if (state.today) parts.push(`<div class="today" data-a="day"><div class="sp"><span class="tiny">오늘 근무</span> <b>${esc(state.today.label)}</b><div class="tiny">${esc(state.today.detail)}</div>${state.today.rec ? `<div class="tiny">${esc(state.today.rec)}</div>` : ''}</div>${ICON.chevron}</div>`)
   const routes = []
   const fromHere = res && res.fromHere && !state.loading
   const ends = state.dir === 'toWork' ? (fromHere ? '지금 위치 → 회사' : '집 → 회사') : (fromHere ? '지금 위치 → 집' : '회사 → 집')
   routes.push(`<div class="h" style="margin:2px 4px 8px">${ends}<small>${res && res.fetchedAt && !state.loading ? hm(res.fetchedAt) + ' 조회' : ''}</small></div>`)
   if (state.loading) routes.push('<div class="msg sub">경로 조회 중…</div>')
-  else if (res && !res.ok) routes.push(`<div class="msg danger">경로 조회 불가 (${esc(res.error)})</div>`)
+  else if (res && !res.ok) {
+    routes.push(`<div class="msg danger">경로 조회 불가 (${esc(res.error)})</div>`)
+    if (res.personal) routes.push(`<div class="msg caution">${esc(res.personal)}</div>`)
+  }
   else if (res) {
     if (res.hereNote) routes.push(`<div class="msg caution">${esc(res.hereNote)}</div>`)
     if (res.mineMissing) routes.push('<div class="msg caution">이번 조회에서 내 경로를 못 찾았어요 (카카오 경로 목록에 없음)</div>')
@@ -373,6 +381,7 @@ async function runHome (env, act, dir, section) {
       else if (name === 'key') await act.key(arg)
       else if (name === 'tog') act.toggle(arg)
       else if (name === 'docs') act.docs()
+      else if (name === 'log') { if (await act.log()) await today() } else if (name === 'stats') await act.stats()
       else if (name === 'legacy') await act.legacy()
       else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await loadRoute()
       else if (name === 'choice') { if (await act.choice(state, Number(arg))) await reloadAll() } else if (name === 'bus') { const k = act.routeKey(); await act.bus(state, Number(arg)); if (act.routeKey() !== k) await loadRoute() }
