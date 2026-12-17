@@ -411,3 +411,17 @@
 | 통계 | 설계 | 최근 7·30일 평균, 보통 출발·도착 시각, 요일별. 기록 4번 이상이면 가운데 값에서 max(15분, 30%) 넘게 벗어난 날을 튀는 날로 빼고 따로 표시. 오차 15분 초과·5분 미만·4시간 초과는 제외 | — |
 | 개인 통계 사용 | 구현 | 경로 조회 불가일 때 알림·앱에 "내 기록 평균 N분 → … (개인 통계 추정)". 30일 기록 3번 이상일 때만. 실시간·카카오 값이 있으면 그대로 그것을 씀 | — |
 | 저장·개인정보 | 확인 | `commute.json`(기기 로컬): 날짜별 사건 시각(분)·방법·오차, 오늘의 "마지막으로 본 곳"(집/회사/밖 + 시각)만. 좌표·경로 없음, 120일 뒤 삭제. 카카오 응답은 저장하지 않음(§2 정책) | https://developers.kakao.com/docs/latest/ko/kakaomap/rest-api |
+
+## 36. 일정 경로 1단계 — 미리 알림·캘린더 읽기, 등록, 앱 카드 (0.12.0, 2026-12-17)
+
+| 항목 | 결과 | 내용 | 출처 |
+|---|---|---|---|
+| 문서 주소 | 확인 | Scriptable 문서는 `https://scriptable.app/docs/reference/…` (예전 docs.scriptable.app 경로는 404) | https://scriptable.app/docs/ |
+| Reminder | 공식 확인 | 속성: calendar, completionDate, creationDate, dueDate, dueDateIncludesTime, identifier, isCompleted, isOverdue, notes, priority, title. **위치 속성 없음** → 목적지는 앱에서 고름. `incompleteDueBetween(start, end, calendars)` 사용 | https://scriptable.app/docs/reference/reminder/ |
+| CalendarEvent | 공식 확인 | startDate, endDate, isAllDay, **location(string)**, notes, title, identifier. `between(start, end, calendars)` (calendars 기본 = 전체) | https://scriptable.app/docs/reference/calendarevent/ |
+| 반복 일정 ID | 설계 | 캘린더 반복 일정은 같은 identifier 일 수 있어 `cal:ID@날짜` 로 구분. 반복 미리 알림은 다음 회차로 넘어가면 같은 등록이 따라감 | — |
+| 접근 권한 | **기기 확인 필요** | 처음 읽을 때 iOS 허용 창(캘린더는 iOS 17부터 "전체 접근" 필요할 수 있음). 거부 시 오류 → 안내 문구 | — |
+| 위젯에서 읽기 | **기기 확인 필요** | 등록 일정이 있으면 위젯 실행 때 시험으로 읽고 결과(ok/오류)만 `apis.json` 에 → 설정 "위젯에서 일정 읽기". 다음 단계(위젯 표시) 설계에 반영 | — |
+| 카카오 경로 | 공식 확인(§3) | 출발 시각 파라미터 없음 → 권장 출발 = 일정 − 여유 − **지금 조회 기준** 소요시간, "카카오 예상 · 지금 조회 기준" + 구간 "추정" 표시. 응답 저장 안 함 | https://developers.kakao.com/docs/latest/ko/kakaomap/rest-api |
+| 호출 절약 | 설계 | 다음 일정 하나만, 24시간 안일 때만, 앱을 열거나 새로고침할 때 카카오 1번 | — |
+| 자동 출발지 | 설계 | 2시간 안 + 위치 있음 → 지금 위치(소수 넷째 자리로 줄여 카카오에만), 그 날 근무 시간 안 → 회사, 그 밖(재택·휴가·주말 포함) → 집 | — |

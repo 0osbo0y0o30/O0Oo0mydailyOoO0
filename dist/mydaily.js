@@ -1,6 +1,174 @@
-// My Daily 0.11.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
+// My Daily 0.12.0 — 자동 생성 파일입니다. 직접 수정하지 말고 src/ 를 고친 뒤 `node tools/build.js` 를 실행하세요.
 'use strict'
 const __defs = {
+  "agenda": function (module, exports, require) {
+// 일정 경로 (순수 모듈 → Node 테스트)
+//
+// 미리 알림·캘린더 일정 중 사용자가 앱에서 "경로 등록"한 것에 목적지·출발지·여유시간을 붙인다.
+// - 미리 알림은 Scriptable 로 위치를 읽을 수 없어(제목·메모·마감 시각만) 목적지는 앱에서 고른다.
+// - 캘린더 일정은 장소 글자를 읽을 수 있어 검색어로 미리 넣는다.
+// - 카카오 경로는 출발 시각 지정이 없어 "지금 조회 기준 소요시간"으로 출발 시각을 추정한다. 응답은 저장하지 않는다.
+// 저장(plans.json, 이 아이폰에만): 일정 ID, 제목·시각(다시 읽지 못할 때 쓰려고), 목적지 이름·좌표, 출발지 방식, 여유시간.
+
+const T = require('./time')
+
+const ORIGIN = ['auto', 'home', 'work', 'here']
+const ORIGIN_LABEL = { auto: '자동', home: '집', work: '회사', here: '지금 위치' }
+const DEFAULT_MARGIN = 10
+const HERE_WITHIN_MIN = 120 // 일정이 2시간 안이면 자동 출발지 = 지금 위치
+const ROUTE_WITHIN_H = 24 // 24시간 안의 일정만 경로를 미리 계산 (호출 절약)
+const KEEP_AFTER_MS = 86400000 // 지난 일정은 하루 뒤 지움
+const LIST_DAYS = 7
+const WD = ['일', '월', '화', '수', '목', '금', '토']
+
+const firstLine = s => String(s || '').split(/\r?\n/).map(x => x.trim()).find(Boolean) || ''
+
+/** Scriptable Reminder → 일정 | null (시각 없는 것·완료된 것 제외) */
+function fromReminder (r) {
+  if (!r || !r.dueDate || r.dueDateIncludesTime === false || r.isCompleted) return null
+  const at = new Date(r.dueDate).getTime()
+  if (!Number.isFinite(at)) return null
+  return { key: 'rem:' + r.identifier, src: 'rem', title: String(r.title || '(제목 없음)').slice(0, 60), at, place: null, hint: firstLine(r.notes).slice(0, 60) }
+}
+
+/** Scriptable CalendarEvent → 일정 | null (종일 일정 제외). 반복 일정은 같은 ID라 날짜를 붙인다 */
+function fromEvent (e) {
+  if (!e || !e.startDate || e.isAllDay) return null
+  const at = new Date(e.startDate).getTime()
+  if (!Number.isFinite(at)) return null
+  return { key: 'cal:' + e.identifier + '@' + T.seoulDateKey(new Date(at)), src: 'cal', title: String(e.title || '(제목 없음)').slice(0, 60), at, place: firstLine(e.location).slice(0, 60) || null, hint: firstLine(e.notes).slice(0, 60) }
+}
+
+/** 고를 수 있는 일정: 30분 전에 시작한 것부터 7일 뒤까지, 시각 순 */
+function candidates (items, nowMs, days = LIST_DAYS) {
+  return (items || []).filter(x => x && x.at >= nowMs - 30 * 60000 && x.at <= nowMs + days * 86400000).sort((a, b) => a.at - b.at)
+}
+
+function cleanPoint (p) {
+  if (!p || !Number.isFinite(+p.lat) || !Number.isFinite(+p.lon)) return null
+  return { name: String(p.name || '목적지').slice(0, 40), lat: +p.lat, lon: +p.lon }
+}
+
+/** 저장된 등록 정리: 지난 지 하루 넘은 일정·형식이 이상한 값은 버린다 */
+function cleanPlans (raw, nowMs) {
+  const out = { v: 1, items: {} }
+  const items = raw && raw.items && typeof raw.items === 'object' ? raw.items : {}
+  for (const key of Object.keys(items)) {
+    const p = items[key] || {}
+    const dest = cleanPoint(p.dest)
+    if (!/^(rem|cal):/.test(key) || !dest || !Number.isFinite(p.at) || p.at < nowMs - KEEP_AFTER_MS) continue
+    out.items[key] = {
+      key,
+      title: String(p.title || '').slice(0, 60),
+      at: p.at,
+      dest,
+      origin: ORIGIN.includes(p.origin) ? p.origin : 'auto',
+      margin: Number.isFinite(p.margin) && p.margin >= 0 && p.margin <= 120 ? Math.round(p.margin) : DEFAULT_MARGIN
+    }
+  }
+  return out
+}
+
+/** 일정 등록 (목적지 고른 뒤) */
+function register (plans, item, dest) {
+  plans.items[item.key] = { key: item.key, title: item.title, at: item.at, dest: cleanPoint(dest), origin: 'auto', margin: DEFAULT_MARGIN }
+  return plans.items[item.key]
+}
+
+/**
+ * 다시 읽은 일정으로 제목·시각을 맞춘다 (미리 알림에서 시각을 바꾼 경우, 반복 미리 알림이 다음 회차로 간 경우).
+ * 읽기에 실패한 쪽(okSrc 에 없는 rem/cal)은 저장된 값을 그대로 쓴다.
+ * 다 읽었는데 없는 등록(지워짐·완료)은 gone 으로 표시
+ */
+function sync (plans, items, okSrc = ['rem', 'cal']) {
+  if (!items) return false
+  let changed = false
+  const byKey = new Map(items.map(x => [x.key, x]))
+  for (const p of Object.values(plans.items)) {
+    if (!okSrc.includes(p.key.slice(0, 3))) continue // 그쪽을 못 읽었으면 그대로 둔다
+    const x = byKey.get(p.key)
+    if (x) {
+      if (x.at !== p.at || x.title !== p.title) { p.at = x.at; p.title = x.title; changed = true }
+      if (p.gone) { delete p.gone; changed = true }
+    } else if (!p.gone) { p.gone = true; changed = true }
+  }
+  return changed
+}
+
+/** 다음 등록 일정 (지워진·완료된 것 빼고, 시작 30분 뒤까지) | null */
+function next (plans, nowMs) {
+  return Object.values(plans.items).filter(p => !p.gone && p.at >= nowMs - 30 * 60000).sort((a, b) => a.at - b.at)[0] || null
+}
+
+/** 목적지 검색어: 캘린더 장소 > 메모 첫 줄 > 제목 */
+function searchQuery (item) {
+  return (item.place || item.hint || item.title || '').replace(/\d{1,2}:\d{2}/g, '').trim().slice(0, 40)
+}
+
+/**
+ * 자동 출발지: 2시간 안이면 지금 위치(있으면), 그 날 근무 시간 안이면 회사, 아니면 집
+ * @param {object} plan 그 날의 dayPlan (출퇴근하는 날인지, 근무 시작·끝)
+ */
+function autoOrigin (at, nowMs, plan, hereOk) {
+  if (hereOk && at - nowMs <= HERE_WITHIN_MIN * 60000) return 'here'
+  const min = T.seoulMinutesOfDay(new Date(at))
+  if (plan && plan.commute && min > plan.start && min <= plan.end) return 'work'
+  return 'home'
+}
+
+/** 출발지 방식 → 실제 출발 방식 ('auto' 를 풀어서) */
+function resolveOrigin (p, nowMs, plan, hereOk) {
+  const o = p.origin === 'auto' ? autoOrigin(p.at, nowMs, plan, hereOk) : p.origin
+  return o === 'here' && !hereOk ? autoOrigin(p.at, nowMs, plan, false) : o
+}
+
+/** 권장 출발 시각(ms) = 일정 시각 − 여유 − 소요시간 */
+function departAt (at, totalMin, margin) {
+  return at - (margin + totalMin) * 60000
+}
+
+/** 경로를 미리 계산할 만큼 가까운지 (24시간 안) */
+function routeDue (at, nowMs) {
+  return at - nowMs <= ROUTE_WITHIN_H * 3600000
+}
+
+/** "오늘 14:00" / "내일 09:30" / "12/19(금) 14:00" */
+function whenText (at, nowMs) {
+  const k = T.seoulDateKey(new Date(at))
+  const today = T.seoulDateKey(new Date(nowMs))
+  const hm = T.hm(T.seoulMinutesOfDay(new Date(at)))
+  if (k === today) return `오늘 ${hm}`
+  if (k === T.addDays(today, 1)) return `내일 ${hm}`
+  return `${+k.slice(5, 7)}/${+k.slice(8)}(${WD[T.weekdayOf(k)]}) ${hm}`
+}
+
+/** 목록 한 줄: "오늘 14:00 병원 · 경로 있음" */
+function itemLabel (item, nowMs, registered) {
+  return `${whenText(item.at, nowMs)} ${item.title}${registered ? ' · 경로 있음' : ''}`
+}
+
+module.exports = {
+  ORIGIN,
+  ORIGIN_LABEL,
+  DEFAULT_MARGIN,
+  ROUTE_WITHIN_H,
+  fromReminder,
+  fromEvent,
+  candidates,
+  cleanPlans,
+  register,
+  sync,
+  next,
+  searchQuery,
+  autoOrigin,
+  resolveOrigin,
+  departAt,
+  routeDue,
+  whenText,
+  itemLabel
+}
+
+  },
   "commute": function (module, exports, require) {
 // 출퇴근 기록과 통계 (순수 모듈 → Node 테스트)
 //
@@ -805,6 +973,37 @@ async function situation ({ store, settings, now = new Date(), dir = null, allow
 }
 
 /**
+ * 어느 날의 근무 계획 (일정 출발지 자동 판단용). 오늘이면 오늘 상태(야근 등), 다른 날은 휴가 기간·공휴일만
+ */
+async function planFor ({ store, settings, dateKey, now = new Date() }) {
+  const extra = await loadHolidays({ store, now, allowFetch: false }).catch(() => null)
+  const today = seoulDateKey(now)
+  const day = D.cleanDay(store.loadDay ? store.loadDay() : null, today)
+  const d = dateKey === today ? day : { status: 'auto', endAt: null, leave: day.leave }
+  return D.dayPlan({ dateKey, work: settings.work, day: d, offReason: H.skipReasonOf(dateKey, extra) || null, skipHolidays: true })
+}
+
+/**
+ * 일정 경로: 출발지 → 목적지 카카오 추천 경로 하나 (지금 조회 기준 소요시간, 실시간 없음). 응답은 저장하지 않는다.
+ * @returns {Promise<{ ok, error, route, landingURL, fetchedAt }>}
+ */
+async function tripRoute ({ store, from, to, timeoutS = 10 }) {
+  const out = { ok: false, error: null, route: null, landingURL: null, fetchedAt: Date.now() }
+  const ses = createSession(store, timeoutS)
+  try {
+    const r = await ses.routes(from, to)
+    out.route = (r.routes || [])[0] || null
+    out.landingURL = r.landingURL || null
+    if (!out.route) throw new Error('경로 없음')
+    out.ok = true
+  } catch (e) {
+    out.error = clean(e)
+  }
+  ses.save()
+  return out
+}
+
+/**
  * 한 방향 경로 비교: 카카오 경로 → 내 경로·추천·최단 → 실시간 반영.
  * origin(지금 위치)이 있으면 먼저 지금 위치에서 조회해 내 경로의 남은 구간과 같은 경로를 쓴다.
  * 같은 경로가 없거나 조회가 안 되면 집·회사 기준으로 다시 조회한다 (hereNote 로 알림).
@@ -975,7 +1174,7 @@ async function loadWeather ({ store, settings, timeoutS = 8, point, now = Date.n
   }
 }
 
-module.exports = { situation, sameStopCandidates, stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
+module.exports = { planFor, tripRoute, situation, sameStopCandidates, stopRouteNames, loadWeather, weatherPoint, http, withTimeout, quotaGuard, currentLocation, searchBusStops, testKey, searchPlaces, resolvePlaceText, describePoint, createSession, endsFor, evaluate, pinRoute, loadHolidays }
 
   },
   "holidays": function (module, exports, require) {
@@ -1137,6 +1336,7 @@ const { seoulDateKey, seoulMinutesOfDay } = require('./time')
 const D = require('./workday')
 const Sec = require('./secrets')
 const C = require('./commute')
+const A = require('./agenda')
 
 // 단축어 실행은 시간·메모리 제한이 있으므로 요청마다 짧게 (카카오 1번 + 실시간 동시 → 약 15초 안)
 const SHORTCUT_TIMEOUT_S = 7
@@ -1164,6 +1364,50 @@ async function weatherLine (store, settings, dir, timeoutS) {
 }
 
 /** 경로 조회 → 알림. 방향마다 같은 identifier 라 새 알림이 이전 알림을 바꿔 쓴다 */
+/**
+ * 미리 알림(시각 있는 미완료)·캘린더 일정(종일 제외)을 30분 전 ~ 7일 뒤까지 읽는다.
+ * 처음 읽을 때 iOS 가 접근 허용을 묻는다. 한쪽이 안 되면 그쪽 오류만 남기고 나머지는 쓴다.
+ * @returns {Promise<{ items, errors:{rem?, cal?} }>}
+ */
+async function readAgenda (timeoutS = 8) {
+  const now = Date.now()
+  const from = new Date(now - 30 * 60000)
+  const to = new Date(now + 7 * 86400000)
+  const out = { items: [], errors: {} }
+  const one = async (name, fn, map) => {
+    try {
+      const list = await F.withTimeout(fn(), timeoutS, '시간 초과')
+      out.items.push(...(list || []).map(map).filter(Boolean))
+    } catch (e) { out.errors[name] = Sec.safeMessage(e) }
+  }
+  await Promise.all([
+    one('rem', () => Reminder.incompleteDueBetween(from, to), A.fromReminder),
+    one('cal', () => CalendarEvent.between(from, to), A.fromEvent)
+  ])
+  out.items = A.candidates(out.items, now)
+  return out
+}
+
+/** 경로 등록한 일정 불러오기 (정리해서) */
+function loadPlans (store) {
+  return A.cleanPlans(store.loadPlans ? store.loadPlans() : null, Date.now())
+}
+
+/**
+ * 위젯 안에서도 미리 알림·캘린더를 읽을 수 있는지 확인 (등록한 일정이 있을 때만, 결과는 apis.json 에 ok/오류만).
+ * 다음 단계(위젯 일정 표시)를 위해 아이폰에서 확인하려는 것. 실패해도 위젯에는 영향 없음
+ */
+async function probeAgendaInWidget (store) {
+  try {
+    if (!Object.keys(loadPlans(store).items).length) return
+    const r = await readAgenda(3)
+    const apis = store.loadApis() || {}
+    const errs = Object.values(r.errors)
+    apis.agendaWidget = { ok: errs.length < 2, error: errs.join(' / ') || null, at: Date.now() }
+    store.saveApis(apis)
+  } catch (e) { /* 확인 실패는 조용히 */ }
+}
+
 /** 출퇴근 기록 불러오기 (정리해서) */
 function loadLog (store, now = new Date()) {
   return C.cleanLog(store.loadCommute ? store.loadCommute() : null, seoulDateKey(now))
@@ -1313,6 +1557,7 @@ async function run (ctx) {
       const v = await widgetView(store, input.dir, config.widgetFamily)
       dir = v.dir
       // 위젯의 새로고침 아이콘(setAction id 'refresh')으로 다시 그려졌는지 → 아래 줄에 "새로 고침함"
+      await probeAgendaInWidget(store)
       v.manual = !!(args.widgetAction && args.widgetAction.id === 'refresh')
       v.refreshMin = v.plan ? D.refreshMinutes(seoulMinutesOfDay(new Date()), v.plan) : 60
       Script.setWidget(buildWidget(v, config.widgetFamily))
@@ -1347,6 +1592,10 @@ async function run (ctx) {
         return sit
       },
       log: () => loadLog(store),
+      agenda: () => readAgenda(),
+      plans: () => loadPlans(store),
+      savePlans: p => store.savePlans(p),
+      agendaWidget: () => (store.loadApis() || {}).agendaWidget || null,
       saveLog: l => store.saveCommute(l),
       clearLog: () => store.removeCommute(),
       weather: async () => {
@@ -2054,9 +2303,10 @@ const { mergeSettings } = require('./config')
 // live: 버스·지하철 실시간 도착 1분 공유 (위젯 여러 개가 같이 씀, 1분 지나면 버림. 카카오 경로는 저장하지 않음)
 // apis: 쓸 수 없는 API 표시 (경기 버스 활용신청 안 함 등)
 // commute: 출퇴근 기록 (날짜별 집 출발·회사 도착·회사 출발·집 도착 시각과 기록 방식만, 좌표 없음, 120일)
+// plans: 경로를 붙인 일정 (일정 ID·제목·시각, 목적지 이름·좌표, 출발지 방식, 여유시간. 지난 일정은 하루 뒤 삭제)
 // day: 오늘 근무 상태(야근·반차 등)·휴가 기간 (날짜와 상태만, 위치 없음)
 // quota: 오늘 API 호출 횟수(숫자만) · holidays: 특일정보 API 공휴일 목록 · weather: Open-Meteo 예보(30분 재사용)
-const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json', weather: 'weather.json', day: 'day.json', commute: 'commute.json', live: 'live.json', apis: 'apis.json' }
+const FILES = { settings: 'settings.json', quota: 'quota.json', holidays: 'holidays.json', weather: 'weather.json', day: 'day.json', commute: 'commute.json', plans: 'plans.json', live: 'live.json', apis: 'apis.json' }
 // 예전 버전(0.1~0.2)이 남긴 파일: 출퇴근 기록·날씨·공지 임시 저장
 const LEGACY = ['state.json', 'weather-cache.json', 'notice-cache.json']
 
@@ -2093,6 +2343,8 @@ function createStore (fm, dir) {
     loadCommute: () => read(FILES.commute),
     saveCommute: d => write(FILES.commute, d),
     removeCommute: () => remove(FILES.commute),
+    loadPlans: () => read(FILES.plans),
+    savePlans: d => write(FILES.plans, d),
     resetSettings: () => remove(FILES.settings),
     hasLegacy: () => LEGACY.some(n => fm.fileExists(path(n))),
     removeLegacy: () => LEGACY.forEach(remove)
@@ -2796,6 +3048,7 @@ const { updateStatusText } = require('../status')
 const { formatTime, seoulDateKey, seoulMinutesOfDay, addDays, parseHHMM } = require('../time')
 const D = require('../workday')
 const C = require('../commute')
+const A = require('../agenda')
 
 const DOCS = 'https://github.com/0osbo0y0o30/O0Oo0mydailyOoO0/blob/main/docs/'
 const PLACE_LABEL = { home: '집', work: '회사' }
@@ -3475,6 +3728,134 @@ function logSummary (env) {
   }
 }
 
+// ── 일정 경로 (미리 알림·캘린더) ──
+
+/** 읽기 오류 → 안내 한 줄 */
+function agendaErrorText (errors) {
+  const e = errors || {}
+  if (e.rem && e.cal) return '미리 알림·캘린더를 읽지 못했어요. 설정 앱 → Scriptable → 미리 알림·캘린더 접근을 허용해 주세요'
+  if (e.rem) return '미리 알림을 읽지 못했어요 (설정 앱 → Scriptable → 미리 알림)'
+  if (e.cal) return '캘린더를 읽지 못했어요 (설정 앱 → Scriptable → 캘린더 → 전체 접근)'
+  return ''
+}
+
+/** 목적지 고르기: 카카오 장소 검색(일정 장소·메모·제목으로 미리 채움) 또는 집·회사 */
+async function pickDest (env, item, current) {
+  const ui = U(env)
+  const s = env.settings()
+  const opts = ['장소 검색 (카카오)']
+  if (s.places.home) opts.push('집')
+  if (s.places.work) opts.push('회사')
+  const i = await ui.choose('목적지', opts, item.place ? `일정 장소: ${item.place}` : '미리 알림의 위치는 읽을 수 없어 여기서 골라요')
+  if (i < 0) return null
+  if (opts[i] === '집') return { ...s.places.home, name: '집' }
+  if (opts[i] === '회사') return { ...s.places.work, name: '회사' }
+  if (!Sec.has('kakao')) { await ui.notice('카카오 키가 필요해요', '설정 → API 키에서 카카오 키를 넣어 주세요'); return null }
+  const q = await ui.ask('목적지 검색', '장소·건물·주소 이름', current || A.searchQuery(item), '검색어')
+  if (!q || !q.trim()) return null
+  let list
+  try { list = await F.searchPlaces(env.store, q.trim(), s.places.home || s.places.work) } catch (e) { await ui.notice('검색 실패', Sec.safeMessage(e)); return null }
+  if (!list.length) { await ui.notice('검색 결과 없음', '다른 이름으로 검색해 보세요'); return null }
+  const j = await ui.choose('목적지 고르기', list.map(p => `${p.name} · ${p.address}`))
+  return j >= 0 ? { name: list[j].name, lat: list[j].lat, lon: list[j].lon } : null
+}
+
+/** 등록한 일정 고치기: 목적지 · 출발지 · 여유시간 · 해제 */
+async function editPlan (env, key) {
+  const ui = U(env)
+  const plans = env.plans()
+  const p = plans.items[key]
+  if (!p) return false
+  const opts = [`목적지 바꾸기 (${p.dest.name})`, `출발지: ${A.ORIGIN_LABEL[p.origin]}`, `여유시간: ${p.margin}분`, '경로 등록 해제']
+  const j = await ui.choose(p.title || '일정', opts, A.whenText(p.at, Date.now()) + (p.gone ? '\n미리 알림·캘린더에서 찾을 수 없어요 (지워졌거나 완료)' : ''))
+  if (j < 0) return false
+  if (j === 0) {
+    const d = await pickDest(env, { title: p.title, place: null, hint: '' }, p.dest.name)
+    if (!d) return false
+    p.dest = d
+  } else if (j === 1) {
+    const os = ['자동 (2시간 안이면 지금 위치, 근무 중이면 회사, 아니면 집)', '집', '회사', '지금 위치 (출발할 때 있는 곳)']
+    const k = await ui.choose('출발지', os, `지금: ${A.ORIGIN_LABEL[p.origin]}`)
+    if (k < 0) return false
+    p.origin = A.ORIGIN[k]
+  } else if (j === 2) {
+    const t = await ui.ask('여유시간 (분)', '일정 시각보다 몇 분 먼저 도착할지 (0~120)', String(p.margin))
+    const n = Number(String(t || '').trim())
+    if (t == null) return false
+    if (!Number.isInteger(n) || n < 0 || n > 120) { await ui.notice('0~120 사이 숫자로 넣어 주세요'); return false }
+    p.margin = n
+  } else {
+    if (!await ui.confirm('경로 등록 해제', `${p.title}\n미리 알림·캘린더 일정은 그대로 남아요`, '해제', true)) return false
+    delete plans.items[key]
+  }
+  env.savePlans(plans)
+  return true
+}
+
+/**
+ * 일정 고르기 → 등록(목적지 고르기) 또는 고치기
+ * @returns {Promise<boolean>} 바뀌었는지
+ */
+async function agendaMenu (env) {
+  const ui = U(env)
+  if (!env.agenda) { await ui.notice('일정 경로', '이 화면에서는 쓸 수 없어요'); return false }
+  const now = Date.now()
+  const ag = await env.agenda()
+  const plans = env.plans()
+  const err = agendaErrorText(ag.errors)
+  const okSrc = ['rem', 'cal'].filter(k => !ag.errors[k])
+  if (A.sync(plans, ag.items, okSrc)) env.savePlans(plans)
+  // 목록 = 7일 안 일정 + (목록에 없는) 등록해 둔 일정
+  const list = ag.items.map(x => ({ x, reg: !!plans.items[x.key] }))
+  for (const p of Object.values(plans.items)) if (!ag.items.some(x => x.key === p.key)) list.push({ x: { key: p.key, title: p.title, at: p.at }, reg: true, gone: p.gone })
+  list.sort((a, b) => a.x.at - b.x.at)
+  if (!list.length) { await ui.notice('일정 경로', (err ? err + '\n\n' : '') + '앞으로 7일 안에 시각이 있는 미리 알림·캘린더 일정이 없어요'); return false }
+  const i = await ui.choose('일정 경로', list.map(e => A.itemLabel(e.x, now, e.reg) + (e.gone ? ' (찾을 수 없음)' : '')), err || '경로를 붙일 일정을 고르세요\n7일 안, 시각이 있는 미리 알림·캘린더 일정')
+  if (i < 0) return false
+  const { x, reg } = list[i]
+  if (reg) return editPlan(env, x.key)
+  const dest = await pickDest(env, x)
+  if (!dest) return false
+  A.register(plans, x, dest)
+  env.savePlans(plans)
+  await ui.notice('등록했어요', `${x.title}\n목적지 ${dest.name} · 출발지 자동 · 여유 ${A.DEFAULT_MARGIN}분\n일정 24시간 전부터 홈에 출발 시각이 나와요`)
+  return true
+}
+
+/**
+ * 다음 등록 일정의 출발 계획 (홈 카드). 24시간 안이면 카카오 추천 경로로 소요시간(지금 조회 기준) → 권장 출발.
+ * 경로 응답은 이번 실행의 화면에만 쓰고 저장하지 않는다.
+ */
+async function nextTrip (env) {
+  if (!env.plans) return null
+  const plans = env.plans()
+  if (!Object.keys(plans.items).length) return null
+  const ag = env.agenda ? await env.agenda().catch(() => null) : null
+  if (ag && A.sync(plans, ag.items, ['rem', 'cal'].filter(k => !ag.errors[k]))) env.savePlans(plans)
+  const now = Date.now()
+  const p = A.next(plans, now)
+  if (!p) return null
+  const s = env.settings()
+  const out = { key: p.key, title: p.title, when: A.whenText(p.at, now), at: p.at, dest: p.dest.name, margin: p.margin, fetchedAt: now }
+  if (!A.routeDue(p.at, now)) { out.later = true; return out }
+  if (!Sec.has('kakao')) { out.error = '카카오 키를 먼저 넣어 주세요'; return out }
+  const plan = await F.planFor({ store: env.store, settings: s, dateKey: seoulDateKey(new Date(p.at)) }).catch(() => null)
+  const wantHere = p.origin === 'here' || (p.origin === 'auto' && p.at - now <= 120 * 60000)
+  const here = wantHere ? await F.currentLocation().catch(() => null) : null
+  const o = A.resolveOrigin(p, now, plan, !!here)
+  const round = v => Math.round(v * 1e4) / 1e4
+  const from = o === 'here' ? { lat: round(here.lat), lon: round(here.lon), name: '지금 위치' } : s.places[o] ? { ...s.places[o], name: PLACE_LABEL[o] } : null
+  out.from = A.ORIGIN_LABEL[o] + (p.origin === 'auto' ? ' (자동)' : '')
+  if (!from) { out.error = `${PLACE_LABEL[o]} 위치를 먼저 지정해 주세요`; return out }
+  const r = await F.tripRoute({ store: env.store, from, to: p.dest })
+  if (!r.ok) { out.error = r.error; return out }
+  out.totalMin = r.route.totalMin
+  out.departAt = A.departAt(p.at, r.route.totalMin, p.margin)
+  out.legs = R.timeline(r.route, [], Math.max(out.departAt, now)).legs
+  out.kakaoURL = kakaoRouteURL(from, p.dest) || r.landingURL
+  return out
+}
+
 /** 근무시간·점심시간 바꾸기 ('hours' | 'lunch') */
 async function workMenu (env, which) {
   const ui = U(env)
@@ -3525,6 +3906,10 @@ function homeActions (env) {
     day: () => dayMenu(env),
     work: which => workMenu(env, which),
     log: () => logMenu(env),
+    agenda: () => agendaMenu(env),
+    trip: key => editPlan(env, key),
+    nextTrip: () => nextTrip(env).catch(e => ({ error: Sec.safeMessage(e) })),
+    tripKakao (t) { if (t && t.kakaoURL) Safari.open(t.kakaoURL) },
     stats: () => statsMenu(env),
     weather: () => env.weather ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })) : Promise.resolve({ ok: false, error: '날씨 없음' }),
     choice: (state, i) => state.result && state.result.list[i] ? choiceMenu(env, state, state.result.list[i]) : false,
@@ -3554,6 +3939,8 @@ function homeActions (env) {
         liveRoute: s.liveRoute,
         logByLocation: s.logByLocation,
         log: logSummary(env),
+        plans: env.plans ? Object.keys(env.plans().items).length : null,
+        agendaWidget: env.agendaWidget ? env.agendaWidget() : null,
         version: (ctx.code && ctx.code.version) || '–',
         update: st,
         loader: (ctx.loader && ctx.loader.version) || '–',
@@ -3648,6 +4035,7 @@ const ICON = {
   down: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   same: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 4.5h8M2 7.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   back: '<svg viewBox="0 0 12 20" width="12" height="20" aria-hidden="true"><path d="M10 2 2 10l8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  cal: '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3.5 10h17M8 3v4M16 3v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   chevron: '<svg viewBox="0 0 8 14" width="8" height="14" aria-hidden="true"><path d="M1.5 1.5 6.5 7l-5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 }
 
@@ -3756,6 +4144,31 @@ function routeCard (ch, i, nowMs) {
 <div class="legs">${p.legs.map(legHTML).join('')}</div></div>`
 }
 
+/**
+ * 다음 일정 카드 (등록한 일정이 있을 때). t: app.js nextTrip() 결과
+ * 출발 시각은 카카오 소요시간(지금 조회 기준) 추정 → 항상 "추정" 표시
+ */
+function tripCard (t, nowMs) {
+  if (!t) return ''
+  if (!t.title) return t.error ? `<div class="msg danger">다음 일정을 불러오지 못했어요 (${esc(t.error)})</div>` : ''
+  const head = `<div class="h">다음 일정<small>${t.departAt ? '카카오 예상 · 지금 조회 기준' : ''}</small></div>`
+  const name = `<div style="font-weight:600">${esc(t.title)}</div><div class="sub">${esc(t.when)} · ${esc(t.dest)}</div>`
+  let body
+  if (t.later) body = '<div class="sub" style="margin-top:10px">일정 24시간 전부터 출발 시각을 계산해요</div>'
+  else if (t.error) body = `<div class="danger" style="margin-top:10px">경로 조회 불가 (${esc(t.error)})</div>`
+  else {
+    const late = t.departAt <= nowMs
+    const right = late
+      ? '<div class="count hot"><b>지금</b><span class="tiny">늦을 수 있어요</span></div>'
+      : `<div class="count" data-leave="${t.departAt}"><b>${Math.round((t.departAt - nowMs) / 60000)}분 후</b><span class="tiny">출발까지</span></div>`
+    body = `<div class="flex" style="margin-top:10px"><div class="sp"><div class="big${late ? ' danger' : ''}">${late ? '지금 출발' : hm(t.departAt) + ' 출발'}</div>
+<div class="sub">${esc(t.from)}에서 ${t.totalMin}분 · 여유 ${t.margin}분</div></div>${right}</div>
+<div class="legs">${(t.legs || []).map(legHTML).join('')}</div>`
+  }
+  const btns = `<div class="btns">${t.kakaoURL ? '<div class="btn" data-a="tripKakao">카카오맵에서 열기</div>' : ''}<div class="btn" data-a="trip">일정 고치기</div></div>`
+  return `<div class="card">${head}${name}${body}${btns}</div>`
+}
+
 function weatherCard (wx) {
   if (!wx) return '<div class="msg sub">날씨 조회 중…</div>'
   if (!wx.ok) return `<div class="msg danger">날씨 조회 불가 (${esc(wx.error)})</div>`
@@ -3837,6 +4250,10 @@ function settingsBody (info) {
       row('work:lunch', '점심시간', `${info.work.lunchStart}–${info.work.lunchEnd}`, '', '반차 계산에 써요'),
       row('tog:live', '이동 중엔 지금 위치에서', info.liveRoute ? '켜짐' : '꺼짐', '', '출퇴근 중 집·회사 밖일 때 · 위치 저장 안 함')
     ], '출퇴근 시간대 기준') : '',
+    info.plans != null ? card('일정 경로', [
+      row('agenda', '미리 알림·캘린더 일정', info.plans ? `${info.plans}개 등록` : '등록 없음', '', '경로 붙일 일정 고르기 · 홈 위 달력 버튼과 같아요'),
+      rowHTML({ label: '위젯에서 일정 읽기', value: info.agendaWidget ? (info.agendaWidget.ok ? '확인됨' : '안 됨') : '아직 모름', tone: info.agendaWidget ? (info.agendaWidget.ok ? 'ok' : 'caution') : '', note: info.agendaWidget && !info.agendaWidget.ok ? info.agendaWidget.error : '등록 일정이 있으면 위젯이 갱신될 때 확인해요' })
+    ], '이 아이폰에만 저장') : '',
     info.log ? card('출퇴근 기록', [
       row('log', '오늘', info.log.short || '없음', '', info.log.today || '누르면 보기·고치기 (지난 날도)'),
       row('stats', '통계', info.log.avg || '기록 모으는 중', '', '최근 30일 평균 · 요일별 · 튀는 날 빼고'),
@@ -3865,7 +4282,7 @@ function homeBody (state, settings, nowMs) {
   const res = state.result
   const parts = []
   parts.push(`<div class="top"><div class="seg"><b data-a="dir:toWork" class="${state.dir === 'toWork' ? 'on' : ''}">출근</b><b data-a="dir:toHome" class="${state.dir === 'toHome' ? 'on' : ''}">퇴근</b></div>
-<span class="ib" data-a="refresh" aria-label="새로고침">${ICON.refresh}</span><span class="ib" data-a="settings" aria-label="설정">${ICON.gear}</span></div>`)
+<span class="ib" data-a="refresh" aria-label="새로고침">${ICON.refresh}</span><span class="ib" data-a="agenda" aria-label="일정 경로">${ICON.cal}</span><span class="ib" data-a="settings" aria-label="설정">${ICON.gear}</span></div>`)
   // 오늘 근무 상태 (누르면 야근·반차 등 고르기)
   if (state.today) parts.push(`<div class="today" data-a="day"><div class="sp"><span class="tiny">오늘 근무</span> <b>${esc(state.today.label)}</b><div class="tiny">${esc(state.today.detail)}</div>${state.today.rec ? `<div class="tiny">${esc(state.today.rec)}</div>` : ''}</div>${ICON.chevron}</div>`)
   const routes = []
@@ -3883,8 +4300,13 @@ function homeBody (state, settings, nowMs) {
     res.list.forEach((ch, i) => routes.push(routeCard(ch, i, res.fetchedAt || nowMs)))
   }
   const wx = weatherCard(state.weather)
+  // 다음 일정: 출발이 3시간 안이면 맨 위, 아니면 경로 아래
+  const trip = tripCard(state.trip, nowMs)
+  const soon = state.trip && state.trip.departAt && state.trip.departAt - nowMs <= 3 * 3600000
+  if (soon) parts.push(trip)
   if (state.section === 'weather') parts.push(wx, ...routes)
   else parts.push(...routes, wx)
+  if (!soon) parts.push(trip)
   parts.push(mineCard(settings, state.dir, state))
   parts.push('<div class="foot">경로 카드를 누르면 내 경로 지정·카카오맵<br>실시간: 버스·지하철 도착 정보 · 추정: 카카오 소요시간 기준</div>')
   parts.push(sheetHTML(state.sheet))
@@ -3968,6 +4390,8 @@ async function runHome (env, act, dir, section) {
     const today = () => (act.today ? act.today() : Promise.resolve(null)).then(t => { state.today = t }, () => null)
     const td = today()
     const wx = act.weather().then(w => { state.weather = w }, e => { state.weather = { ok: false, error: String((e && e.message) || e) } })
+    const loadTrip = () => (act.nextTrip ? act.nextTrip() : Promise.resolve(null)).then(t => { state.trip = t }, () => null)
+    const tp = loadTrip()
     // 경로 조회는 방향별로 이번 실행 동안만 기억 (90초 안에 방향을 다시 바꾸면 다시 부르지 않음). 저장은 안 함
     const memo = {}
     const loadRoute = async (force = true) => {
@@ -3982,6 +4406,7 @@ async function runHome (env, act, dir, section) {
     await loadRoute()
     await wx
     await td
+    await tp
     for (;;) {
       if (closed) break
       if (state.view === 'settings') state.info = { ...act.settingsInfo(), today: state.today }
@@ -4000,9 +4425,10 @@ async function runHome (env, act, dir, section) {
       else if (name === 'key') await act.key(arg)
       else if (name === 'tog') act.toggle(arg)
       else if (name === 'docs') act.docs()
+      else if (name === 'agenda') { if (await act.agenda()) await loadTrip() } else if (name === 'trip') { if (state.trip && await act.trip(state.trip.key)) await loadTrip() } else if (name === 'tripKakao') act.tripKakao(state.trip)
       else if (name === 'log') { if (await act.log()) await today() } else if (name === 'stats') await act.stats()
       else if (name === 'legacy') await act.legacy()
-      else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await loadRoute()
+      else if (name === 'dir') { if (arg !== state.dir) { state.dir = arg; state.result = null; await loadRoute(false) } } else if (name === 'refresh') await Promise.all([loadRoute(), loadTrip()])
       else if (name === 'choice') { if (await act.choice(state, Number(arg))) await reloadAll() } else if (name === 'bus') { const k = act.routeKey(); await act.bus(state, Number(arg)); if (act.routeKey() !== k) await loadRoute() }
       else if (name === 'pickAll') { if (await act.pickAll(state)) await reloadAll() } else if (name === 'unpin') { if (await act.unpin(state)) await reloadAll() } else if (name === 'kakao') await act.kakao(state)
       else if (name === 'notify') state.last = await act.notify(state.dir)

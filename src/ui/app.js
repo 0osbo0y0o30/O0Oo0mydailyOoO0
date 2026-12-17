@@ -11,6 +11,7 @@ const { updateStatusText } = require('../status')
 const { formatTime, seoulDateKey, seoulMinutesOfDay, addDays, parseHHMM } = require('../time')
 const D = require('../workday')
 const C = require('../commute')
+const A = require('../agenda')
 
 const DOCS = 'https://github.com/0osbo0y0o30/O0Oo0mydailyOoO0/blob/main/docs/'
 const PLACE_LABEL = { home: '집', work: '회사' }
@@ -690,6 +691,134 @@ function logSummary (env) {
   }
 }
 
+// ── 일정 경로 (미리 알림·캘린더) ──
+
+/** 읽기 오류 → 안내 한 줄 */
+function agendaErrorText (errors) {
+  const e = errors || {}
+  if (e.rem && e.cal) return '미리 알림·캘린더를 읽지 못했어요. 설정 앱 → Scriptable → 미리 알림·캘린더 접근을 허용해 주세요'
+  if (e.rem) return '미리 알림을 읽지 못했어요 (설정 앱 → Scriptable → 미리 알림)'
+  if (e.cal) return '캘린더를 읽지 못했어요 (설정 앱 → Scriptable → 캘린더 → 전체 접근)'
+  return ''
+}
+
+/** 목적지 고르기: 카카오 장소 검색(일정 장소·메모·제목으로 미리 채움) 또는 집·회사 */
+async function pickDest (env, item, current) {
+  const ui = U(env)
+  const s = env.settings()
+  const opts = ['장소 검색 (카카오)']
+  if (s.places.home) opts.push('집')
+  if (s.places.work) opts.push('회사')
+  const i = await ui.choose('목적지', opts, item.place ? `일정 장소: ${item.place}` : '미리 알림의 위치는 읽을 수 없어 여기서 골라요')
+  if (i < 0) return null
+  if (opts[i] === '집') return { ...s.places.home, name: '집' }
+  if (opts[i] === '회사') return { ...s.places.work, name: '회사' }
+  if (!Sec.has('kakao')) { await ui.notice('카카오 키가 필요해요', '설정 → API 키에서 카카오 키를 넣어 주세요'); return null }
+  const q = await ui.ask('목적지 검색', '장소·건물·주소 이름', current || A.searchQuery(item), '검색어')
+  if (!q || !q.trim()) return null
+  let list
+  try { list = await F.searchPlaces(env.store, q.trim(), s.places.home || s.places.work) } catch (e) { await ui.notice('검색 실패', Sec.safeMessage(e)); return null }
+  if (!list.length) { await ui.notice('검색 결과 없음', '다른 이름으로 검색해 보세요'); return null }
+  const j = await ui.choose('목적지 고르기', list.map(p => `${p.name} · ${p.address}`))
+  return j >= 0 ? { name: list[j].name, lat: list[j].lat, lon: list[j].lon } : null
+}
+
+/** 등록한 일정 고치기: 목적지 · 출발지 · 여유시간 · 해제 */
+async function editPlan (env, key) {
+  const ui = U(env)
+  const plans = env.plans()
+  const p = plans.items[key]
+  if (!p) return false
+  const opts = [`목적지 바꾸기 (${p.dest.name})`, `출발지: ${A.ORIGIN_LABEL[p.origin]}`, `여유시간: ${p.margin}분`, '경로 등록 해제']
+  const j = await ui.choose(p.title || '일정', opts, A.whenText(p.at, Date.now()) + (p.gone ? '\n미리 알림·캘린더에서 찾을 수 없어요 (지워졌거나 완료)' : ''))
+  if (j < 0) return false
+  if (j === 0) {
+    const d = await pickDest(env, { title: p.title, place: null, hint: '' }, p.dest.name)
+    if (!d) return false
+    p.dest = d
+  } else if (j === 1) {
+    const os = ['자동 (2시간 안이면 지금 위치, 근무 중이면 회사, 아니면 집)', '집', '회사', '지금 위치 (출발할 때 있는 곳)']
+    const k = await ui.choose('출발지', os, `지금: ${A.ORIGIN_LABEL[p.origin]}`)
+    if (k < 0) return false
+    p.origin = A.ORIGIN[k]
+  } else if (j === 2) {
+    const t = await ui.ask('여유시간 (분)', '일정 시각보다 몇 분 먼저 도착할지 (0~120)', String(p.margin))
+    const n = Number(String(t || '').trim())
+    if (t == null) return false
+    if (!Number.isInteger(n) || n < 0 || n > 120) { await ui.notice('0~120 사이 숫자로 넣어 주세요'); return false }
+    p.margin = n
+  } else {
+    if (!await ui.confirm('경로 등록 해제', `${p.title}\n미리 알림·캘린더 일정은 그대로 남아요`, '해제', true)) return false
+    delete plans.items[key]
+  }
+  env.savePlans(plans)
+  return true
+}
+
+/**
+ * 일정 고르기 → 등록(목적지 고르기) 또는 고치기
+ * @returns {Promise<boolean>} 바뀌었는지
+ */
+async function agendaMenu (env) {
+  const ui = U(env)
+  if (!env.agenda) { await ui.notice('일정 경로', '이 화면에서는 쓸 수 없어요'); return false }
+  const now = Date.now()
+  const ag = await env.agenda()
+  const plans = env.plans()
+  const err = agendaErrorText(ag.errors)
+  const okSrc = ['rem', 'cal'].filter(k => !ag.errors[k])
+  if (A.sync(plans, ag.items, okSrc)) env.savePlans(plans)
+  // 목록 = 7일 안 일정 + (목록에 없는) 등록해 둔 일정
+  const list = ag.items.map(x => ({ x, reg: !!plans.items[x.key] }))
+  for (const p of Object.values(plans.items)) if (!ag.items.some(x => x.key === p.key)) list.push({ x: { key: p.key, title: p.title, at: p.at }, reg: true, gone: p.gone })
+  list.sort((a, b) => a.x.at - b.x.at)
+  if (!list.length) { await ui.notice('일정 경로', (err ? err + '\n\n' : '') + '앞으로 7일 안에 시각이 있는 미리 알림·캘린더 일정이 없어요'); return false }
+  const i = await ui.choose('일정 경로', list.map(e => A.itemLabel(e.x, now, e.reg) + (e.gone ? ' (찾을 수 없음)' : '')), err || '경로를 붙일 일정을 고르세요\n7일 안, 시각이 있는 미리 알림·캘린더 일정')
+  if (i < 0) return false
+  const { x, reg } = list[i]
+  if (reg) return editPlan(env, x.key)
+  const dest = await pickDest(env, x)
+  if (!dest) return false
+  A.register(plans, x, dest)
+  env.savePlans(plans)
+  await ui.notice('등록했어요', `${x.title}\n목적지 ${dest.name} · 출발지 자동 · 여유 ${A.DEFAULT_MARGIN}분\n일정 24시간 전부터 홈에 출발 시각이 나와요`)
+  return true
+}
+
+/**
+ * 다음 등록 일정의 출발 계획 (홈 카드). 24시간 안이면 카카오 추천 경로로 소요시간(지금 조회 기준) → 권장 출발.
+ * 경로 응답은 이번 실행의 화면에만 쓰고 저장하지 않는다.
+ */
+async function nextTrip (env) {
+  if (!env.plans) return null
+  const plans = env.plans()
+  if (!Object.keys(plans.items).length) return null
+  const ag = env.agenda ? await env.agenda().catch(() => null) : null
+  if (ag && A.sync(plans, ag.items, ['rem', 'cal'].filter(k => !ag.errors[k]))) env.savePlans(plans)
+  const now = Date.now()
+  const p = A.next(plans, now)
+  if (!p) return null
+  const s = env.settings()
+  const out = { key: p.key, title: p.title, when: A.whenText(p.at, now), at: p.at, dest: p.dest.name, margin: p.margin, fetchedAt: now }
+  if (!A.routeDue(p.at, now)) { out.later = true; return out }
+  if (!Sec.has('kakao')) { out.error = '카카오 키를 먼저 넣어 주세요'; return out }
+  const plan = await F.planFor({ store: env.store, settings: s, dateKey: seoulDateKey(new Date(p.at)) }).catch(() => null)
+  const wantHere = p.origin === 'here' || (p.origin === 'auto' && p.at - now <= 120 * 60000)
+  const here = wantHere ? await F.currentLocation().catch(() => null) : null
+  const o = A.resolveOrigin(p, now, plan, !!here)
+  const round = v => Math.round(v * 1e4) / 1e4
+  const from = o === 'here' ? { lat: round(here.lat), lon: round(here.lon), name: '지금 위치' } : s.places[o] ? { ...s.places[o], name: PLACE_LABEL[o] } : null
+  out.from = A.ORIGIN_LABEL[o] + (p.origin === 'auto' ? ' (자동)' : '')
+  if (!from) { out.error = `${PLACE_LABEL[o]} 위치를 먼저 지정해 주세요`; return out }
+  const r = await F.tripRoute({ store: env.store, from, to: p.dest })
+  if (!r.ok) { out.error = r.error; return out }
+  out.totalMin = r.route.totalMin
+  out.departAt = A.departAt(p.at, r.route.totalMin, p.margin)
+  out.legs = R.timeline(r.route, [], Math.max(out.departAt, now)).legs
+  out.kakaoURL = kakaoRouteURL(from, p.dest) || r.landingURL
+  return out
+}
+
 /** 근무시간·점심시간 바꾸기 ('hours' | 'lunch') */
 async function workMenu (env, which) {
   const ui = U(env)
@@ -740,6 +869,10 @@ function homeActions (env) {
     day: () => dayMenu(env),
     work: which => workMenu(env, which),
     log: () => logMenu(env),
+    agenda: () => agendaMenu(env),
+    trip: key => editPlan(env, key),
+    nextTrip: () => nextTrip(env).catch(e => ({ error: Sec.safeMessage(e) })),
+    tripKakao (t) { if (t && t.kakaoURL) Safari.open(t.kakaoURL) },
     stats: () => statsMenu(env),
     weather: () => env.weather ? env.weather().catch(e => ({ ok: false, error: Sec.safeMessage(e) })) : Promise.resolve({ ok: false, error: '날씨 없음' }),
     choice: (state, i) => state.result && state.result.list[i] ? choiceMenu(env, state, state.result.list[i]) : false,
@@ -769,6 +902,8 @@ function homeActions (env) {
         liveRoute: s.liveRoute,
         logByLocation: s.logByLocation,
         log: logSummary(env),
+        plans: env.plans ? Object.keys(env.plans().items).length : null,
+        agendaWidget: env.agendaWidget ? env.agendaWidget() : null,
         version: (ctx.code && ctx.code.version) || '–',
         update: st,
         loader: (ctx.loader && ctx.loader.version) || '–',

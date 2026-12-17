@@ -53,7 +53,7 @@ function apiResponse (url) {
   return null
 }
 
-function makeEnv ({ override, iosVersion, nowMs, loc, widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [] }) {
+function makeEnv ({ override, iosVersion, nowMs, loc, widgetAction, web, family, oldScriptable, mode, inApp, libDir, shortcutParameter, widgetParameter, query, network = true, keys = { ...KEYS }, sheet = [], agenda = null }) {
   const out = { widget: null, shortcutOutput: null, notifications: [], table: null, requests: [], alerts: [] }
 
   class Request {
@@ -165,6 +165,11 @@ function makeEnv ({ override, iosVersion, nowMs, loc, widgetAction, web, family,
     Alert,
     Notification,
     Color: Object.assign(function Color (hex, alpha) { this.hex = hex; this.alpha = alpha == null ? 1 : alpha }, { dynamic: (a, b) => ({ a, b }) }),
+    // 미리 알림·캘린더 흉내: agenda = { reminders, events } (함수면 던짐 = 접근 거부)
+    ...(agenda ? {
+      Reminder: { incompleteDueBetween: async () => { if (agenda.remError) throw new Error(agenda.remError); return agenda.reminders || [] } },
+      CalendarEvent: { between: async () => { if (agenda.calError) throw new Error(agenda.calError); return agenda.events || [] } }
+    } : {}),
     ...(iosVersion ? { Device: { systemVersion: () => iosVersion } } : {}),
     Font: { boldSystemFont: () => ({}), systemFont: () => ({}), semiboldSystemFont: () => ({}) },
     SFSymbol: { named: name => ({ image: { name }, applyFont () {} }) },
@@ -874,4 +879,70 @@ test('앱: 설정의 출퇴근 기록 카드, 오늘 기록 직접 고치기, �
   assert.ok(pages.some(p => p.includes('출근 07:40→08:35 55분')))
   assert.ok(pages.some(p => p.includes('최근 7일 평균 53분 (4번)')))
   assert.deepEqual(readLog(lib).days['2026-12-16'].e, { depHome: { t: 460, src: 'me', err: 0 }, arrWork: { t: 515, src: 'me', err: 0 } })
+})
+
+// ── 일정 경로 ──
+const AGENDA = () => ({
+  reminders: [{ identifier: 'r1', title: '치과', dueDate: new Date(WED('13:00')), dueDateIncludesTime: true, isCompleted: false, notes: '' },
+    { identifier: 'r2', title: '시각 없는 할 일', dueDate: new Date(WED('00:00')), dueDateIncludesTime: false, isCompleted: false }],
+  events: [{ identifier: 'c1', title: '회의', startDate: new Date(WED('15:00')), isAllDay: false, location: '어느 빌딩\n3층' }]
+})
+
+test('일정 경로: 미리 알림 일정 고르기 → 장소 검색 → 등록 → 홈에 다음 일정 카드 (출발 추정)', async () => {
+  const lib = withSettings({ places: PLACES, routes: { toWork: HOME_MINE } })
+  // 달력 버튼 → 일정 목록(0 = 13:00 치과) → 목적지: 장소 검색(0) → 검색어 → 결과 0 → 등록 안내 확인
+  const e = makeEnv({ nowMs: WED('09:30'), mode: 'app', libDir: lib, agenda: AGENDA(), web: ['agenda', 'sheet:0', 'sheet:0', 'sheetok:치과', 'sheet:0', 'sheet:0'] })
+  await e.run()
+  const pages = e.out.web.pages
+  const list = pages.find(p => p.includes('일정 경로') && p.includes('오늘 13:00 치과'))
+  assert.ok(list)
+  assert.match(list, /오늘 15:00 회의/)
+  assert.doesNotMatch(list, /시각 없는 할 일/)
+  const saved = JSON.parse(fs.readFileSync(path.join(lib, 'plans.json'), 'utf8'))
+  assert.deepEqual(saved.items['rem:r1'], { key: 'rem:r1', title: '치과', at: WED('13:00'), dest: { name: '테스트 회사', lat: 37.6, lon: 127.1 }, origin: 'auto', margin: 10 })
+  const last = pages[pages.length - 1]
+  assert.match(last, /다음 일정<small>카카오 예상 · 지금 조회 기준/)
+  assert.match(last, /오늘 13:00 · 테스트 회사/)
+  // 13:00 은 근무 시간 → 자동 출발지 = 회사
+  assert.match(last, /\d\d:\d\d 출발<\/div>\n<div class="sub">회사 \(자동\)에서 \d+분 · 여유 10분</)
+  assert.ok(e.out.requests.some(r => r.url.includes('local/search') && r.url.includes(encodeURIComponent('치과'))))
+})
+
+test('일정 경로: 캘린더 장소로 검색어 채움, 등록 후 고치기(여유시간·해제)', async () => {
+  const lib = withSettings({ places: PLACES })
+  fs.writeFileSync(path.join(lib, 'plans.json'), JSON.stringify({ v: 1, items: { 'cal:c1@2026-12-16': { key: 'cal:c1@2026-12-16', title: '회의', at: WED('15:00'), dest: { name: '빌딩', lat: 37.55, lon: 127.05 }, origin: 'auto', margin: 10 } } }))
+  // 다음 일정 카드의 "일정 고치기" → 여유시간(2) → 20
+  let e = makeEnv({ nowMs: WED('09:30'), mode: 'app', libDir: lib, agenda: AGENDA(), web: ['trip', 'sheet:2', 'sheetok:20'] })
+  await e.run()
+  let saved = JSON.parse(fs.readFileSync(path.join(lib, 'plans.json'), 'utf8'))
+  assert.equal(saved.items['cal:c1@2026-12-16'].margin, 20)
+  assert.match(e.out.web.pages[e.out.web.pages.length - 1], /여유 20분/)
+  // 달력 → 목록에서 회의(1, 경로 있음) → 해제(3) → 확인
+  e = makeEnv({ nowMs: WED('09:30'), mode: 'app', libDir: lib, agenda: AGENDA(), web: ['agenda', 'sheet:1', 'sheet:3', 'sheet:0'] })
+  await e.run()
+  assert.ok(e.out.web.pages.some(p => p.includes('오늘 15:00 회의 · 경로 있음')))
+  saved = JSON.parse(fs.readFileSync(path.join(lib, 'plans.json'), 'utf8'))
+  assert.deepEqual(saved.items, {})
+  // 새로 등록할 때 캘린더 장소 첫 줄이 검색어로
+  e = makeEnv({ nowMs: WED('09:30'), mode: 'app', libDir: lib, agenda: AGENDA(), web: ['agenda', 'sheet:1', 'sheet:0'] })
+  await e.run()
+  assert.ok(e.out.web.pages.some(p => p.includes('일정 장소: 어느 빌딩') ))
+  assert.ok(e.out.web.pages.some(p => p.includes('value="어느 빌딩"')))
+})
+
+test('일정 경로: 접근 거부면 안내, 24시간 넘게 남은 일정은 경로를 계산하지 않음, 위젯 읽기 확인', async () => {
+  const lib = withSettings({ places: PLACES })
+  let e = makeEnv({ nowMs: WED('09:30'), mode: 'app', libDir: lib, agenda: { remError: 'denied', calError: 'denied' }, web: ['agenda'] })
+  await e.run()
+  assert.ok(e.out.web.pages.some(p => p.includes('미리 알림·캘린더를 읽지 못했어요')))
+  const far = WED('09:30') + 3 * 86400000
+  fs.writeFileSync(path.join(lib, 'plans.json'), JSON.stringify({ v: 1, items: { 'rem:r9': { key: 'rem:r9', title: '여행', at: far, dest: { name: '역', lat: 37.55, lon: 127.05 }, origin: 'home', margin: 10 } } }))
+  e = makeEnv({ nowMs: WED('09:30'), mode: 'app', libDir: lib, agenda: { reminders: [{ identifier: 'r9', title: '여행', dueDate: new Date(far), isCompleted: false }] }, web: [] })
+  await e.run()
+  assert.match(e.out.web.pages[e.out.web.pages.length - 1], /일정 24시간 전부터 출발 시각을 계산해요/)
+  assert.equal(e.out.requests.filter(r => r.url.includes('publictraffic') && r.url.includes('127.05')).length, 0)
+  // 위젯: 등록 일정이 있으면 미리 알림·캘린더를 읽을 수 있는지 확인해 둠
+  e = makeEnv({ nowMs: WED('10:30'), mode: 'widget', family: 'medium', libDir: lib, agenda: { reminders: [] } })
+  await e.run()
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(lib, 'apis.json'), 'utf8')).agendaWidget, { ok: true, error: null, at: WED('10:30') })
 })
